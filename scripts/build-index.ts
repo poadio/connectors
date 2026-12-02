@@ -14,7 +14,7 @@ export interface CatalogIndex {
   version: 1;
   categories: JsonObject[];
   credentials: JsonObject[];
-  /** Fiches, avec `scriptContent` quand la fiche déclare un script. */
+  /** Fiches, avec `scriptContent` quand la fiche déclare un script, et `modulesContent` (chemin → contenu) pour ses modules. */
   connectors: JsonObject[];
   /** Fichiers communs montés dans chaque conteneur (nom → contenu). */
   lib: Record<string, string>;
@@ -38,7 +38,9 @@ export function buildCatalog(dir: string): CatalogIndex {
     credentials: [...catalog.credentials].sort((a, b) => byText(String(a.type), String(b.type))),
     connectors: [...catalog.connectors]
       .sort((a, b) => byText(String(a.fiche.id), String(b.fiche.id)))
-      .map(({ fiche, scriptContent }) => (scriptContent === undefined ? { ...fiche } : { ...fiche, scriptContent })),
+      .map(({ fiche, scriptContent, modulesContent }) =>
+        scriptContent === undefined ? { ...fiche } : { ...fiche, scriptContent, ...(modulesContent ? { modulesContent: Object.fromEntries(Object.entries(modulesContent).sort(([a], [b]) => byText(a, b))) } : {}) },
+      ),
     lib: { "poad-step.sh": readFileSync(join(dir, "lib", "poad-step.sh"), "utf8") },
   };
 }

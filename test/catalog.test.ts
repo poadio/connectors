@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { buildCatalog } from "../scripts/build-index.ts";
 import { imagePinError, validateCatalog } from "../scripts/validate.ts";
 
@@ -46,6 +46,9 @@ describe("catalogue réel", () => {
     expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "http-request", "mediainfo", "postgres", "source-read"]);
     const http = first.connectors.find((connector) => connector.id === "http-request");
     expect(String(http?.scriptContent)).toContain("poad_output_file");
+    const read = first.connectors.find((connector) => connector.id === "source-read");
+    expect(Object.keys(read?.modulesContent ?? {})).toContain("readers/ics.py");
+    expect(String((read?.modulesContent as Record<string, string> | undefined)?.["readers/__init__.py"])).toContain("READERS");
     const custom = first.connectors.find((connector) => connector.id === "custom-image");
     expect(custom && "scriptContent" in custom).toBe(false);
     expect(first.lib["poad-step.sh"]).toContain("poad_fail()");
@@ -90,6 +93,7 @@ function errorsFor(mutate: (fiche: Fiche) => void, options: { folder?: string; f
   mutate(fiche);
   writeFileSync(join(dir, "connectors", folder, "fiche.json"), JSON.stringify(fiche, null, 2));
   for (const [name, content] of Object.entries(options.files ?? {})) {
+    mkdirSync(dirname(join(dir, "connectors", folder, name)), { recursive: true });
     writeFileSync(join(dir, "connectors", folder, name), content);
   }
   return validateCatalog(dir).errors.map((error) => `${error.file}: ${error.message}`);
@@ -182,6 +186,19 @@ describe("fiches invalides", () => {
     expect(errorsFor((f) => (f.script = "run.py"), { files: { "run.py": valid } })).toEqual([]);
     const errors = errorsFor((f) => (f.script = "run.py"), { files: { "run.py": "def f(:\n    pass\n" } });
     expect(errors.join("\n")).toMatch(/connectors\/demo\/run\.py: script refusé par python3 : SyntaxError/);
+  });
+
+  test.skipIf(!Bun.which("python3"))("modules d'un script Python : présents, chemins sûrs, syntaxe vérifiée, aucun oublié", () => {
+    const files = { "run.py": "import lib.a\n", "lib/__init__.py": "", "lib/a.py": "X = 1\n" };
+    expect(errorsFor((f) => ((f.script = "run.py"), (f.modules = ["lib/__init__.py", "lib/a.py"])), { files })).toEqual([]);
+    const forgotten = errorsFor((f) => ((f.script = "run.py"), (f.modules = ["lib/a.py"])), { files });
+    expect(forgotten).toEqual(["connectors/demo/fiche.json: module Python « lib/__init__.py » présent dans le dossier mais absent de « modules » (il ne serait pas monté)"]);
+    const missing = errorsFor((f) => ((f.script = "run.py"), (f.modules = ["lib/__init__.py", "lib/a.py", "lib/b.py"])), { files });
+    expect(missing).toEqual(["connectors/demo/fiche.json: module « lib/b.py » déclaré mais absent du dossier"]);
+    const broken = errorsFor((f) => ((f.script = "run.py"), (f.modules = ["lib/__init__.py", "lib/a.py"])), { files: { ...files, "lib/a.py": "def (:\n" } });
+    expect(broken.join("\n")).toMatch(/connectors\/demo\/lib\/a\.py: script refusé par python3 : SyntaxError/);
+    expect(errorsFor((f) => ((f.script = "run.py"), (f.modules = ["../x.py"])), { files }).join("\n")).toContain("modules invalides");
+    expect(errorsFor((f) => (f.modules = ["lib/a.py"]), { files }).join("\n")).toContain("« modules » sans « script »");
   });
 
   test("le cas custom sans image est accepté, et lui seul", () => {

@@ -28,7 +28,13 @@ export interface CatalogConnector {
   fiche: JsonObject;
   /** Contenu du script déclaré par la fiche, s'il existe. */
   scriptContent?: string;
+  /** Modules du script (fiche « modules ») : chemin relatif au dossier du connecteur → contenu. */
+  modulesContent?: Record<string, string>;
 }
+
+/** Chemin d'un module : relatif au dossier du connecteur, sans « .. », 4 niveaux au plus. */
+const MODULE_PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*){0,3}$/;
+const MAX_MODULES_BYTES = 2 * 1024 * 1024;
 
 export interface CatalogData {
   categories: JsonObject[];
@@ -269,7 +275,7 @@ function checkFiche(
   categoryIds: Set<string>,
   credentialFields: Map<string, Set<string>>,
   errors: CatalogError[],
-): string | undefined {
+): { scriptContent: string; modulesContent?: Record<string, string> } | undefined {
   const file = `connectors/${folder}/fiche.json`;
   const fail = (message: string) => errors.push({ file, message });
 
@@ -380,9 +386,64 @@ function checkFiche(
     }
     const message = scriptSyntaxError(path);
     if (message) errors.push({ file: `connectors/${folder}/${fiche.script}`, message });
-    return readFileSync(path, "utf8");
+    return { scriptContent: readFileSync(path, "utf8"), modulesContent: checkModules(dir, folder, fiche, errors) };
   }
+  if (fiche.modules !== undefined) fail("« modules » sans « script » : les modules accompagnent un script");
   return undefined;
+}
+
+/**
+ * Modules d'un script (fiche « modules ») : fichiers du dossier du connecteur, montés à côté du script
+ * (/poad/<chemin>). Présents, chemins sûrs, syntaxe vérifiée pour un .py, 2 Mio ensemble au plus.
+ */
+function checkModules(dir: string, folder: string, fiche: JsonObject, errors: CatalogError[]): Record<string, string> | undefined {
+  if (fiche.modules === undefined) return undefined;
+  const file = `connectors/${folder}/fiche.json`;
+  const modules = fiche.modules as unknown[];
+  const out: Record<string, string> = {};
+  let total = 0;
+  for (const raw of modules) {
+    const name = String(raw);
+    if (!MODULE_PATH_RE.test(name) || name.split("/").some((part) => part === "." || part === "..") || name === "run.sh") {
+      errors.push({ file, message: `module « ${name} » : chemin relatif au dossier du connecteur, sans « .. »` });
+      continue;
+    }
+    if (name in out) {
+      errors.push({ file, message: `module « ${name} » déclaré deux fois` });
+      continue;
+    }
+    const path = join(dir, "connectors", folder, name);
+    if (!existsSync(path) || isDirectory(path)) {
+      errors.push({ file, message: `module « ${name} » déclaré mais absent du dossier` });
+      continue;
+    }
+    if (name.endsWith(".py")) {
+      const message = scriptSyntaxError(path);
+      if (message) errors.push({ file: `connectors/${folder}/${name}`, message });
+    }
+    out[name] = readFileSync(path, "utf8");
+    total += Buffer.byteLength(out[name]);
+  }
+  if (total > MAX_MODULES_BYTES) errors.push({ file, message: `modules trop gros ensemble (${total} octets, ${MAX_MODULES_BYTES} au plus)` });
+  // Un module .py du dossier que la fiche oublie ne serait pas monté : l'étape échouerait à l'import
+  if (typeof fiche.script === "string" && fiche.script.endsWith(".py")) {
+    for (const found of pythonFiles(join(dir, "connectors", folder), "")) {
+      if (found !== fiche.script && !(found in out)) errors.push({ file, message: `module Python « ${found} » présent dans le dossier mais absent de « modules » (il ne serait pas monté)` });
+    }
+  }
+  return out;
+}
+
+/** Fichiers .py d'un dossier, chemins relatifs (sans __pycache__). */
+function pythonFiles(root: string, prefix: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    if (entry.name === "__pycache__" || entry.name.startsWith(".")) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...pythonFiles(root, rel));
+    else if (entry.name.endsWith(".py")) out.push(rel);
+  }
+  return out.sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -479,8 +540,10 @@ export function validateCatalog(dir: string): ValidationResult {
       const previous = seenIds.get(id);
       if (previous) errors.push({ file, message: `id « ${id} » déjà utilisé par ${previous}` });
       else seenIds.set(id, file);
-      const scriptContent = checkFiche(root, folder, fiche, categoryIds, credentialFields, errors);
-      catalog.connectors.push(scriptContent === undefined ? { dir: folder, fiche } : { dir: folder, fiche, scriptContent });
+      const content = checkFiche(root, folder, fiche, categoryIds, credentialFields, errors);
+      catalog.connectors.push(
+        content === undefined ? { dir: folder, fiche } : { dir: folder, fiche, scriptContent: content.scriptContent, ...(content.modulesContent ? { modulesContent: content.modulesContent } : {}) },
+      );
     }
   }
 
