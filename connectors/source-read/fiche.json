@@ -1,22 +1,60 @@
 {
   "id": "source-read",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Lire une source",
-  "description": "Lit un fichier JSON, GeoJSON, CSV ou JSONL reçu d'une étape précédente, garde les colonnes déclarées, convertit leurs valeurs et dépose les lignes dans rows.jsonl.",
+  "description": "Lit une source JSON, GeoJSON, CSV ou JSONL (fichier d'une étape précédente, fichier envoyé ou adresse http(s), gzip reconnu), garde les colonnes déclarées, convertit leurs valeurs, puis dépose les lignes dans rows.jsonl ou les charge en flux dans la base (load).",
   "category": "file",
-  "tags": ["etl", "source", "json", "geojson", "csv", "jsonl", "import", "transformation"],
+  "tags": [
+    "etl",
+    "source",
+    "json",
+    "geojson",
+    "csv",
+    "jsonl",
+    "import",
+    "transformation"
+  ],
   "image": "python:3.14.10-alpine3.24",
   "script": "run.py",
-  "command": ["python3", "-I", "-u", "/poad/run.sh"],
+  "command": [
+    "python3",
+    "-I",
+    "-u",
+    "/poad/run.sh"
+  ],
   "parameters": [
     {
       "key": "input",
       "label": "Fichier à lire",
       "type": "text",
-      "required": true,
+      "required": false,
       "env": "SOURCE_INPUT",
-      "help": "Chemin du fichier sous /files/in : nom de l'étape qui l'a produit, puis nom du fichier.",
+      "help": "Chemin du fichier sous /files/in : nom de l'étape qui l'a produit, puis nom du fichier. Une seule origine : input, object ou url.",
       "placeholder": "telecharger/source.json"
+    },
+    {
+      "key": "object",
+      "label": "Fichier envoyé",
+      "type": "text",
+      "env": "SOURCE_OBJECT",
+      "help": "Chemin d'un fichier du bucket système poad-sources (poad-sources/<chemin>), lu en flux par l'étape avec son jeton.",
+      "placeholder": "poad-sources/communes/communes.csv"
+    },
+    {
+      "key": "url",
+      "label": "Adresse",
+      "type": "text",
+      "env": "SOURCE_URL",
+      "help": "Adresse http(s) lue en flux, sans secret (un secret passe par une étape http-request et son credential, puis input).",
+      "placeholder": "https://exemple.org/donnees.csv"
+    },
+    {
+      "key": "headers",
+      "label": "En-têtes",
+      "type": "code",
+      "language": "json",
+      "env": "SOURCE_HEADERS",
+      "help": "En-têtes HTTP sans secret pour url : { \"Accept\": \"text/csv\" }."
     },
     {
       "key": "format",
@@ -24,10 +62,22 @@
       "type": "choice",
       "required": true,
       "options": [
-        { "value": "json", "label": "JSON" },
-        { "value": "geojson", "label": "GeoJSON" },
-        { "value": "csv", "label": "CSV" },
-        { "value": "jsonl", "label": "JSONL (une ligne JSON par ligne)" }
+        {
+          "value": "json",
+          "label": "JSON"
+        },
+        {
+          "value": "geojson",
+          "label": "GeoJSON"
+        },
+        {
+          "value": "csv",
+          "label": "CSV"
+        },
+        {
+          "value": "jsonl",
+          "label": "JSONL (une ligne JSON par ligne)"
+        }
       ],
       "env": "SOURCE_FORMAT"
     },
@@ -48,7 +98,12 @@
       "env": "SOURCE_ROOT",
       "help": "Chemin du tableau de lignes dans le document (data.items). Par défaut : la racine si c'est un tableau ; features pour du GeoJSON.",
       "placeholder": "data.items",
-      "showIf": { "format": ["json", "geojson"] }
+      "showIf": {
+        "format": [
+          "json",
+          "geojson"
+        ]
+      }
     },
     {
       "key": "csv",
@@ -58,15 +113,61 @@
       "env": "SOURCE_CSV",
       "help": "{ \"delimiter\": \",\", \"header\": true, \"encoding\": \"utf-8\" }. Sans delimiter : « , », ou « ; » / tabulation / « | » si la première ligne n'a aucune virgule.",
       "placeholder": "{ \"delimiter\": \";\", \"header\": true }",
-      "showIf": { "format": ["csv"] }
+      "showIf": {
+        "format": [
+          "csv"
+        ]
+      }
+    },
+    {
+      "key": "load",
+      "label": "Charger dans la base",
+      "type": "text",
+      "env": "SOURCE_LOAD",
+      "help": "Identifiant de l'exécution ({{ execution.id }}) : les lignes vont en flux dans _poad.source_rows (COPY, une transaction) au lieu de rows.jsonl. Demande le credential project-db.",
+      "placeholder": "{{ execution.id }}"
     }
   ],
   "outputs": [
-    { "key": "rows", "type": "number", "description": "Nombre de lignes écrites dans le fichier." },
-    { "key": "file", "type": "string", "description": "Nom du fichier déposé : rows.jsonl, une ligne JSON par ligne, avec les seules colonnes déclarées." },
-    { "key": "problems", "type": "object", "description": "{ count, examples } : valeurs non converties (gardées à null) ; 20 exemples au plus, { row, column, value, message }." }
+    {
+      "key": "rows",
+      "type": "number",
+      "description": "Nombre de lignes lues et écrites (ou chargées)."
+    },
+    {
+      "key": "file",
+      "type": "string",
+      "description": "Sans load : nom du fichier déposé, rows.jsonl, une ligne JSON par ligne, avec les seules colonnes déclarées."
+    },
+    {
+      "key": "loaded",
+      "type": "boolean",
+      "description": "Avec load : vrai, les lignes sont dans _poad.source_rows (run_id = load)."
+    },
+    {
+      "key": "problems",
+      "type": "object",
+      "description": "{ count, examples } : valeurs non converties (gardées à null) ; 20 exemples au plus, { row, column, value, message }."
+    }
   ],
-  "produces": ["file"],
-  "resources": { "cpu": 1, "memory": "512Mi" },
-  "timeout": 900
+  "produces": [
+    "file"
+  ],
+  "resources": {
+    "cpu": 1,
+    "memory": "512Mi"
+  },
+  "timeout": 3600,
+  "credential": {
+    "type": "postgres",
+    "required": false,
+    "env": {
+      "host": "PGHOST",
+      "port": "PGPORT",
+      "database": "PGDATABASE",
+      "user": "PGUSER",
+      "password": "PGPASSWORD",
+      "sslmode": "PGSSLMODE"
+    }
+  }
 }
