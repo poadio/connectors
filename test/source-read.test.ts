@@ -233,7 +233,73 @@ describe.skipIf(!PYTHON)("source-read", () => {
     const ok = await source({ "x/t.tsv": tsv }, { input: "x/t.tsv", format: "csv", csv: { delimiter: "\t" }, columns: { b: { transform: "integer" } } });
     expect(ok.rows).toEqual([{ b: 2 }]);
     const missing = await source({ "x/t.tsv": tsv }, { input: "x/t.tsv", format: "csv", csv: { delimiter: "\t" }, columns: { c: {} } });
-    expect(missing.error).toBe("Colonne CSV introuvable : « c » (pour « c »). En-tête : « a », « b ».");
+    expect(missing.error).toBe('Colonne CSV introuvable : « c » (pour « c »). En-tête : « a », « b ». Une colonne sans nom ou en double se désigne par sa position : "#1" pour la première.');
+  });
+
+  test("CSV pandas : index sans en-tête lu par sa position « #1 », en-têtes en double, espaces autour, BOM", async () => {
+    // Export pandas (to_csv avec l'index) : première colonne sans nom ; « Prime Video » deux fois ; «  Title » avec espaces
+    const csv = "\uFEFF, Title ,Year,Prime Video,Prime Video,\r\n0,Breaking Bad,2008,1,0,x\r\n1,Dark,2017,0,1,y\r\n";
+    const run = await source(
+      { "dl/p.csv": csv },
+      {
+        input: "dl/p.csv",
+        format: "csv",
+        columns: {
+          colonne_1: { from: "#1", transform: "integer" },
+          title: { from: "Title" },
+          year: { from: "Year", transform: "integer" },
+          prime_video: { from: "Prime Video", transform: "integer" },
+          prime_video_2: { from: "#5", transform: "integer" },
+          colonne_6: { from: "#6" },
+        },
+      },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.rows).toEqual([
+      { colonne_1: 0, title: "Breaking Bad", year: 2008, prime_video: 1, prime_video_2: 0, colonne_6: "x" },
+      { colonne_1: 1, title: "Dark", year: 2017, prime_video: 0, prime_video_2: 1, colonne_6: "y" },
+    ]);
+    // Position au-delà de l'en-tête : message clair
+    const beyond = await source({ "dl/p.csv": csv }, { input: "dl/p.csv", format: "csv", columns: { x: { from: "#9" } } });
+    expect(beyond.error).toBe("Colonne CSV introuvable : « #9 » (pour « x ») : l'en-tête n'a que 6 colonne(s).");
+    // Ce qu'écrivait meta 1.42.0 (« colonne_1 » pour l'en-tête vide) : relu comme « #1 », avec une ligne de journal
+    const legacy = await source({ "dl/p.csv": csv }, { input: "dl/p.csv", format: "csv", columns: { colonne_1: { from: "colonne_1", transform: "integer" } } });
+    expect(legacy.error).toBeUndefined();
+    expect(legacy.rows).toEqual([{ colonne_1: 0 }, { colonne_1: 1 }]);
+    expect(legacy.stderr).toContain('écrivez from: "#1"');
+    // « colonne_2 » ne désigne pas une colonne qui a un nom
+    const named = await source({ "dl/p.csv": csv }, { input: "dl/p.csv", format: "csv", columns: { t: { from: "colonne_2" } } });
+    expect(named.error).toContain("Colonne CSV introuvable : « colonne_2 »");
+    expect(named.error).toContain("« Prime Video », « Prime Video »");
+  });
+
+  test("CSV point-virgule : en-tête vide et en double, sans en-tête par position", async () => {
+    const csv = ";nom;nom\n7;a;b\n8;c;d\n";
+    const run = await source({ "dl/s.csv": csv }, { input: "dl/s.csv", format: "csv", columns: { id: { from: "#1", transform: "integer" }, nom: { from: "nom" }, nom_2: { from: "#3" } } });
+    expect(run.error).toBeUndefined();
+    expect(run.stderr).toContain("séparateur CSV détecté : « ; »");
+    expect(run.rows).toEqual([
+      { id: 7, nom: "a", nom_2: "b" },
+      { id: 8, nom: "c", nom_2: "d" },
+    ]);
+    // « #N » est toujours une position, même quand une colonne s'appelle « #1 »
+    const hash = await source({ "dl/h.csv": "a;#1\n1;2\n" }, { input: "dl/h.csv", format: "csv", columns: { x: { from: "#1" } } });
+    expect(hash.rows).toEqual([{ x: "1" }]);
+    const noHeader = await source({ "dl/n.csv": "1;2\n3;4\n" }, { input: "dl/n.csv", format: "csv", csv: { header: false }, columns: { a: { from: "#2" }, b: { from: 0 } } });
+    expect(noHeader.rows).toEqual([
+      { a: "2", b: "1" },
+      { a: "4", b: "3" },
+    ]);
+  });
+
+  test("JSON et GeoJSON : une clé vide se lit par [\"\"]", async () => {
+    const json = await source({ "s/e.json": JSON.stringify([{ "": 5, a: { "": "x" } }]) }, { input: "s/e.json", format: "json", columns: { vide: { from: '[""]', transform: "integer" }, sous: { from: 'a[""]' } } });
+    expect(json.error).toBeUndefined();
+    expect(json.rows).toEqual([{ vide: 5, sous: "x" }]);
+    const geo = { type: "FeatureCollection", features: [{ type: "Feature", properties: { "": "p", nom: "n" }, geometry: null }] };
+    const g = await source({ "s/e.geojson": JSON.stringify(geo) }, { input: "s/e.geojson", format: "geojson", columns: { vide: { from: '[""]' }, vide_long: { from: 'properties[""]' }, nom: {} } });
+    expect(g.error).toBeUndefined();
+    expect(g.rows).toEqual([{ vide: "p", vide_long: "p", nom: "n" }]);
   });
 
   test("JSONL : une ligne par objet, ligne illisible comptée et ignorée", async () => {
