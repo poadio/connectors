@@ -15,7 +15,8 @@
 # rows.jsonl est écrit dans $POAD_FILES_OUT (relevé par l'exécuteur à la fin de
 # l'étape) ; sans ce dossier, il est déposé par PUT $POAD_STEP_URL/files/rows.jsonl.
 #
-# Journal : stdout et stderr. Jamais de valeur lue dans le fichier, jamais de jeton.
+# Journal : avancement sur stdout (info), avertissements et erreurs sur stderr (warn). Jamais de valeur lue
+# dans le fichier, jamais de jeton.
 
 import csv
 import datetime
@@ -46,7 +47,13 @@ FEATURE_MEMBERS = ("id", "type", "bbox")  # membres de la Feature, lus si la pro
 
 
 def log(message):
+    """Avertissement ou erreur : stderr (niveau warn au puits de logs)."""
     print(message, file=sys.stderr, flush=True)
+
+
+def info(message):
+    """Avancement : stdout (niveau info au puits de logs)."""
+    print(message, file=sys.stdout, flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -706,7 +713,7 @@ def read_csv(path, options, columns):
     if delimiter is None:
         delimiter = sniff_delimiter(path, encoding)
         if delimiter != ",":
-            log("séparateur CSV détecté : %s" % ("tabulation" if delimiter == "\t" else "« %s »" % delimiter))
+            info("séparateur CSV détecté : %s" % ("tabulation" if delimiter == "\t" else "« %s »" % delimiter))
     csv.field_size_limit(CSV_FIELD_LIMIT)
     with open(path, "r", encoding=encoding, newline="") as handle:
         reader = csv.reader(handle, delimiter=delimiter, quotechar=options["quote"], strict=False)
@@ -843,7 +850,7 @@ def run():
     if env("SOURCE_CSV") is not None and fmt != "csv":
         log("« csv » ignoré pour le format %s" % fmt)
     path = input_path(env("SOURCE_INPUT"))
-    log("lecture de %s (%s, %s), %d colonne(s)" % (os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in")), fmt, mib(os.path.getsize(path)), len(columns)))
+    info("lecture de %s (%s, %s), %d colonne(s)" % (os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in")), fmt, mib(os.path.getsize(path)), len(columns)))
 
     problems = Problems()
     if fmt == "csv":
@@ -878,7 +885,7 @@ def run():
                 out.write("\n")
                 count += 1
                 if count % PROGRESS_EVERY == 0:
-                    log("%d lignes lues (%.1f s)" % (count, time.monotonic() - started))
+                    info("%d lignes lues (%.1f s)" % (count, time.monotonic() - started))
     except UnicodeDecodeError as error:
         _remove(out_path)
         hint = " : précisez csv.encoding (par exemple windows-1252)" if fmt == "csv" else " : un fichier JSON doit être en UTF-8"
@@ -900,7 +907,7 @@ def run():
         log("attention : %s fait %s, au-delà de la taille par défaut d'un fichier d'étape (50 Mo)" % (OUTPUT_NAME, mib(size)))
 
     peak = max_rss_bytes()
-    log("%d ligne(s) écrite(s) dans %s (%s) en %.1f s%s" % (count, OUTPUT_NAME, mib(size), time.monotonic() - started, ", mémoire max %s" % mib(peak) if peak else ""))
+    info("%d ligne(s) écrite(s) dans %s (%s) en %.1f s%s" % (count, OUTPUT_NAME, mib(size), time.monotonic() - started, ", mémoire max %s" % mib(peak) if peak else ""))
     if problems.count:
         detail = ", ".join("%s : %d" % (name, n) for name, n in sorted(problems.by_column.items()))
         log("%d problème(s) de conversion (%s)" % (problems.count, detail))
