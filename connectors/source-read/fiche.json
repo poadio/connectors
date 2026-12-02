@@ -1,6 +1,6 @@
 {
   "id": "source-read",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "name": "Lire une source",
   "description": "Lit une source JSON, GeoJSON, CSV ou JSONL (fichier d'une étape précédente, fichier envoyé ou adresse http(s), gzip reconnu), garde les colonnes déclarées, convertit leurs valeurs, puis dépose les lignes dans rows.jsonl ou les charge en flux dans la base (load).",
   "category": "file",
@@ -88,7 +88,7 @@
       "language": "json",
       "required": true,
       "env": "SOURCE_COLUMNS",
-      "help": "Objet { \"colonne\": { \"from\": \"chemin\", \"transform\": \"…\" } }. from : chemin dans une ligne (nom, a.b, coordinates[0]) ; en GeoJSON, « nom » vaut properties.nom et « geometry » la géométrie ; en CSV, le nom de la colonne d'en-tête (ou son numéro). Sans from : le nom de la colonne. transform : text, trim, number, integer, boolean, date, geojson ou json.",
+      "help": "Objet { \"colonne\": { \"from\": \"chemin\", \"transform\": \"…\" } }. from : chemin dans une ligne (nom, a.b, coordinates[0]) ; en GeoJSON, « nom » vaut properties.nom et « geometry » la géométrie ; en CSV, le nom de la colonne d'en-tête, ou sa position \"#1\" (première colonne) quand son en-tête est vide ou en double. Sans from : le nom de la colonne. transform : text, trim, number, integer, boolean, date, geojson ou json.",
       "placeholder": "{ \"nom\": { \"from\": \"name\", \"transform\": \"trim\" }, \"population\": { \"from\": \"stats.population\", \"transform\": \"integer\" } }"
     },
     {
