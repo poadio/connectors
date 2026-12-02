@@ -45,6 +45,18 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
       "x-message": "script invalide : simple nom de fichier du dossier du connecteur, sans chemin"
     },
+    "modules": {
+      "description": "Fichiers du dossier du connecteur montés à côté du script (/poad/<chemin>) : modules importés par un script Python (python3 -I n'ajoute pas son dossier au chemin des modules : le script l'ajoute lui-même).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*){0,3}$",
+        "x-message": "modules invalides : chemins relatifs au dossier du connecteur (readers/ics.py), sans « .. »"
+      }
+    },
     "command": {
       "description": "Commande du conteneur. Par défaut [\"sh\", \"/poad/run.sh\"] s'il y a un script, sinon la commande de l'image.",
       "type": "array",

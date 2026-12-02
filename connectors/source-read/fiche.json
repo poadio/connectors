@@ -1,8 +1,8 @@
 {
   "id": "source-read",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "name": "Lire une source",
-  "description": "Lit une source JSON, GeoJSON, CSV ou JSONL (fichier d'une étape précédente, fichier envoyé ou adresse http(s), gzip reconnu), garde les colonnes déclarées, convertit leurs valeurs, puis dépose les lignes dans rows.jsonl ou les charge en flux dans la base (load).",
+  "description": "Lit une source JSON, GeoJSON, CSV, JSONL, ICS (agenda), XLSX, ODS (classeurs), XML (RSS, Atom…), KML, KMZ ou GPX (fichier d'une étape précédente, fichier envoyé ou adresse http(s), gzip reconnu), garde les colonnes déclarées, convertit leurs valeurs, puis dépose les lignes dans rows.jsonl ou les charge en flux dans la base (load). En mode échantillon (sample), rend les premières lignes et leurs champs, sans rien écrire.",
   "category": "file",
   "tags": [
     "etl",
@@ -11,11 +11,34 @@
     "geojson",
     "csv",
     "jsonl",
+    "ics",
+    "xlsx",
+    "ods",
+    "xml",
+    "rss",
+    "kml",
+    "gpx",
     "import",
     "transformation"
   ],
   "image": "python:3.14.10-alpine3.24",
   "script": "run.py",
+  "modules": [
+    "readers/__init__.py",
+    "readers/base.py",
+    "readers/csvfile.py",
+    "readers/gpx.py",
+    "readers/ics.py",
+    "readers/jsonfile.py",
+    "readers/kml.py",
+    "readers/ods.py",
+    "readers/paths.py",
+    "readers/sheet.py",
+    "readers/xlsx.py",
+    "readers/xml.py",
+    "readers/xmlpull.py",
+    "readers/zipsafe.py"
+  ],
   "command": [
     "python3",
     "-I",
@@ -77,6 +100,34 @@
         {
           "value": "jsonl",
           "label": "JSONL (une ligne JSON par ligne)"
+        },
+        {
+          "value": "ics",
+          "label": "ICS (agenda iCalendar)"
+        },
+        {
+          "value": "xlsx",
+          "label": "XLSX (classeur Excel)"
+        },
+        {
+          "value": "ods",
+          "label": "ODS (classeur OpenDocument)"
+        },
+        {
+          "value": "xml",
+          "label": "XML (RSS, Atom…)"
+        },
+        {
+          "value": "kml",
+          "label": "KML"
+        },
+        {
+          "value": "kmz",
+          "label": "KMZ (KML compressé)"
+        },
+        {
+          "value": "gpx",
+          "label": "GPX (traces GPS)"
         }
       ],
       "env": "SOURCE_FORMAT"
@@ -86,9 +137,9 @@
       "label": "Colonnes",
       "type": "code",
       "language": "json",
-      "required": true,
+      "required": false,
       "env": "SOURCE_COLUMNS",
-      "help": "Objet { \"colonne\": { \"from\": \"chemin\", \"transform\": \"…\" } }. from : chemin dans une ligne (nom, a.b, coordinates[0]) ; en GeoJSON, « nom » vaut properties.nom et « geometry » la géométrie ; en CSV, le nom de la colonne d'en-tête, ou sa position \"#1\" (première colonne) quand son en-tête est vide ou en double. Sans from : le nom de la colonne. transform : text, trim, number, integer, boolean, date, geojson ou json.",
+      "help": "Objet { \"colonne\": { \"from\": \"chemin\", \"transform\": \"…\" } }. from : chemin dans une ligne (nom, a.b, coordinates[0]) ; en GeoJSON, « nom » vaut properties.nom et « geometry » la géométrie ; en CSV, le nom de la colonne d'en-tête, ou sa position \"#1\" (première colonne) quand son en-tête est vide ou en double. Sans from : le nom de la colonne. transform : text, trim, number, integer, boolean, date, geojson ou json. Obligatoire, sauf en mode échantillon (sample). Champs d'une ligne par format : voir l'aide du paramètre options.",
       "placeholder": "{ \"nom\": { \"from\": \"name\", \"transform\": \"trim\" }, \"population\": { \"from\": \"stats.population\", \"transform\": \"integer\" } }"
     },
     {
@@ -120,12 +171,38 @@
       }
     },
     {
+      "key": "options",
+      "label": "Options du format",
+      "type": "code",
+      "language": "json",
+      "env": "SOURCE_OPTIONS",
+      "help": "Options du lecteur, selon le format. xlsx / ods : { \"sheet\": \"Feuil1\" ou 2, \"header\": 3 ou false } (feuille par nom ou position, ligne d'en-tête ; par défaut la première feuille visible et la première ligne d'au moins deux cellules). ics : { \"expand\": { \"until\": \"2027-12-31\", \"from\": \"2026-01-01\", \"max\": 5000 } } développe les répétitions (RRULE, EXDATE, RECURRENCE-ID) sur la fenêtre ; sans expand, une ligne par VEVENT, règle dans rrule. xml : { \"records\": \"channel/item\", \"namespaces\": { \"a\": \"http://www.w3.org/2005/Atom\" } } (chemin des enregistrements, attributs en @nom ; RSS et Atom reconnus seuls). gpx : { \"kinds\": [\"wpt\", \"rte\", \"trk\"] }. kml / kmz : aucune option (une ligne par Placemark, geometry en GeoJSON).",
+      "placeholder": "{ \"sheet\": \"Feuil1\", \"header\": 1 }",
+      "showIf": {
+        "format": [
+          "ics",
+          "xlsx",
+          "ods",
+          "xml",
+          "gpx"
+        ]
+      }
+    },
+    {
       "key": "load",
       "label": "Charger dans la base",
       "type": "text",
       "env": "SOURCE_LOAD",
       "help": "Identifiant de l'exécution ({{ execution.id }}) : les lignes vont en flux dans _poad.source_rows (COPY, une transaction) au lieu de rows.jsonl. Demande le credential project-db.",
       "placeholder": "{{ execution.id }}"
+    },
+    {
+      "key": "sample",
+      "label": "Échantillon",
+      "type": "text",
+      "env": "SOURCE_SAMPLE",
+      "help": "Nombre de lignes (1 à 1000) : mode échantillon, borné en taille (512 Kio) et en durée (30 s). Rend { sample: { format, rows, fields, complete, details, options } } en sortie, sans fichier ni chargement ; columns devient facultatif et load est ignoré.",
+      "placeholder": "100"
     }
   ],
   "outputs": [
@@ -148,6 +225,11 @@
       "key": "problems",
       "type": "object",
       "description": "{ count, examples } : valeurs non converties (gardées à null) ; 20 exemples au plus, { row, column, value, message }."
+    },
+    {
+      "key": "sample",
+      "type": "object",
+      "description": "En mode échantillon : { format, rows, fields, complete, details, options } ; options : celles à écrire dans la déclaration (feuille, en-tête, chemin trouvés)."
     }
   ],
   "produces": [

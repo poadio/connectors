@@ -376,8 +376,8 @@ describe.skipIf(!PYTHON)("source-read", () => {
     expect(emptyColumns.error).toBe("Aucune colonne déclarée : « columns » est vide.");
     const badTransform = await source(files, { input: "telecharger/source.json", format: "json", columns: { a: { transform: "upper" } } });
     expect(badTransform.error).toContain("transformation inconnue : « upper »");
-    const badFormat = await source(files, { input: "telecharger/source.json", format: "xml", columns: { a: {} } });
-    expect(badFormat.error).toContain("« format » doit valoir json, geojson, csv, jsonl");
+    const badFormat = await source(files, { input: "telecharger/source.json", format: "parquet", columns: { a: {} } });
+    expect(badFormat.error).toContain("« format » doit valoir json, geojson, csv, jsonl, ics, xlsx, ods, xml, kml, kmz, gpx");
     const absent = await source(files, { input: "telecharger/autre.json", format: "json", columns: { a: {} } });
     expect(absent.error).toBe("Fichier introuvable : « telecharger/autre.json ». Fichiers reçus : telecharger/source.json.");
     const escape = await source(files, { input: "../../etc/passwd", format: "json", columns: { a: {} } });

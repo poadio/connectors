@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# Connecteur source-read : lit une source (json, geojson, csv, jsonl), garde les
-# colonnes déclarées, convertit chaque valeur (transform) et rend une ligne JSON
-# par ligne.
+# Connecteur source-read : lit une source (json, geojson, csv, jsonl, ics, xlsx, ods, xml, kml, kmz, gpx), garde les
+# colonnes déclarées, convertit chaque valeur (transform) et rend une ligne JSON par ligne.
 #
 # D'où viennent les octets (un seul des trois) :
 #   input   fichier reçu d'une étape précédente (/files/in/<étape>/<nom>) ;
@@ -10,6 +9,10 @@
 #   url     adresse http(s), lue en flux (headers : en-têtes sans secret).
 # Un fichier compressé en gzip est reconnu à ses premiers octets et décompressé
 # à la volée.
+#
+# Un lecteur par format, dans son module (readers/<format>.py), même contrat pour tous (readers/base.py) : des
+# lignes en flux, mémoire bornée, bibliothèque standard seulement. Options d'un format : paramètre « options »
+# (objet JSON : bloc origin.<format> de la déclaration d'une source).
 #
 # Où vont les lignes :
 #   sans « load » : rows.jsonl, fichier d'étape (plafonné par l'exécuteur) ;
@@ -21,13 +24,13 @@
 #           Le client Postgres est ici (protocole v3, SCRAM-SHA-256 / md5,
 #           TLS si PGSSLMODE le demande) : le mot de passe ne quitte pas la
 #           mémoire du processus, ni ligne de commande ni journal.
+#   avec « sample » (nombre de lignes) : l'échantillon, rendu dans la sortie de l'étape, sans fichier ni base —
+#           les premières lignes telles que lues (avant les colonnes), les champs vus, ce que le lecteur a trouvé
+#           (feuilles d'un classeur, chemin des enregistrements d'un XML…). Borné en lignes, en octets rendus
+#           (512 Kio) et en temps (sample_seconds, 30 s par défaut). La garde des adresses s'applique aussi.
 #
-# Monté en /poad/run.sh et lancé par « python3 -I -u /poad/run.sh » (voir
+# Monté en /poad/run.sh (les lecteurs en /poad/readers/) et lancé par « python3 -I -u /poad/run.sh » (voir
 # fiche.json). Bibliothèque standard seulement : aucune dépendance installée.
-#
-# Lecture en flux : le CSV et le JSONL ligne à ligne, le JSON et le GeoJSON
-# élément par élément du tableau de lignes (json.raw_decode sur un tampon
-# glissant). La mémoire tient en un élément, pas en un fichier.
 #
 # Le résultat est rendu comme le fait lib/poad-step.sh (même contrat HTTP) :
 #   POST $POAD_STEP_URL/result   { "output": … } ou { "error": { "message": … } }
@@ -61,35 +64,34 @@ import urllib.parse
 import urllib.request
 import zlib as _zlib
 
+# Les lecteurs sont à côté du script (python3 -I n'ajoute pas son dossier au chemin des modules)
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from readers import OPTION_FORMATS, READERS, parse_options, read_with  # noqa: E402
+from readers.base import Context, Failure, info, log  # noqa: E402
+from readers.csvfile import csv_position  # noqa: E402,F401
+from readers.paths import MISSING, parse_path, resolve  # noqa: E402,F401
+
 OUTPUT_NAME = "rows.jsonl"
 MAX_EXAMPLES = 20  # exemples de problèmes rendus dans le résultat
 PREVIEW_CHARS = 80  # longueur d'une valeur citée dans un exemple
-CHUNK_CHARS = 1 << 20  # lecture du JSON par blocs d'un million de caractères
-MAX_ELEMENT_CHARS = 32 << 20  # une ligne JSON (élément du tableau) plus grosse est refusée (mémoire de l'étape)
-CSV_FIELD_LIMIT = 64 << 20  # un champ CSV peut porter une géométrie (WKT…)
 LARGE_OUTPUT_BYTES = 50 << 20  # au-delà, le fichier dépasse la taille par défaut d'un fichier d'étape
 PROGRESS_EVERY = 50000
 HEAD_BYTES = 1 << 16  # début de la source gardé pour deviner le séparateur CSV et la forme du JSON
 READ_TIMEOUT = 120  # secondes sans recevoir un octet de l'origine : abandon
 COPY_CHUNK = 1 << 20  # lignes envoyées à Postgres par paquets d'un Mio
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+SAMPLE_MAX_ROWS = 1000
+SAMPLE_OUTPUT_BYTES = 512 << 10  # lignes rendues par l'échantillon (la sortie d'une étape est plafonnée à 1 Mio)
+SAMPLE_SECONDS = 30
+SAMPLE_VALUE_CHARS = 2000  # une valeur de texte plus longue est coupée dans l'échantillon
 
-FORMATS = ("json", "geojson", "csv", "jsonl")
+FORMATS = tuple(READERS)
 TRANSFORMS = ("text", "trim", "number", "integer", "boolean", "date", "geojson", "json")
 COLUMN_KEYS = ("from", "transform")
 CSV_KEYS = ("delimiter", "header", "encoding", "quote")
 GEOMETRY_TYPES = ("Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection")
 FEATURE_MEMBERS = ("id", "type", "bbox")  # membres de la Feature, lus si la propriété du même nom manque
-
-
-def log(message):
-    """Avertissement ou erreur : stderr (niveau warn au puits de logs)."""
-    print(message, file=sys.stderr, flush=True)
-
-
-def info(message):
-    """Avancement : stdout (niveau info au puits de logs)."""
-    print(message, file=sys.stdout, flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -143,10 +145,6 @@ def send_file(path, name):
         _send("PUT", "/files/" + name, handle, "application/octet-stream", os.path.getsize(path))
 
 
-class Failure(Exception):
-    """Échec de l'étape : message en français, rendu à poad tel quel."""
-
-
 def report_failure(message):
     log("erreur : " + message)
     try:
@@ -155,64 +153,6 @@ def report_failure(message):
     except SendError as error:
         log("poad-step: " + str(error))
         log("poad-step: l'erreur n'a pas pu être transmise à poad")
-
-
-# ---------------------------------------------------------------------------
-# Chemins « from » : nom, a.b, centre.coordinates[0], ["clé.avec.point"]
-
-_INDEX_RE = re.compile(r'\[(-?\d+)\]|\["((?:[^"\\]|\\.)*)"\]')
-_NAME_RE = re.compile(r"[^.\[\]]+")
-
-
-def parse_path(text):
-    """« a.b[0] » → ["a", "b", 0]. Lève ValueError si le chemin est mal formé."""
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("chemin vide")
-    text = text.strip()
-    out = []
-    i = 0
-    while i < len(text):
-        match = _INDEX_RE.match(text, i) if text[i] == "[" else _NAME_RE.match(text, i)
-        if not match:
-            raise ValueError("chemin mal formé : « %s »" % text)
-        if text[i] == "[":
-            index, quoted = match.groups()
-            out.append(int(index) if index is not None else json.loads('"' + quoted + '"'))
-        else:
-            out.append(match.group(0))
-        i = match.end()
-        if i < len(text):
-            if text[i] == ".":
-                i += 1
-                if i == len(text) or text[i] in ".[":
-                    raise ValueError("chemin mal formé : « %s »" % text)
-            elif text[i] != "[":
-                raise ValueError("chemin mal formé : « %s »" % text)
-    return out
-
-
-MISSING = object()
-
-
-def resolve(value, path):
-    for segment in path:
-        if isinstance(value, dict):
-            if isinstance(segment, int):
-                segment = str(segment)
-            if segment not in value:
-                return MISSING
-            value = value[segment]
-        elif isinstance(value, list):
-            if isinstance(segment, str):
-                if not re.fullmatch(r"-?\d+", segment):
-                    return MISSING
-                segment = int(segment)
-            if segment >= len(value) or segment < -len(value):
-                return MISSING
-            value = value[segment]
-        else:
-            return MISSING
-    return value
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +370,9 @@ class Column:
         self.csv_index = None
 
 
-def parse_columns(text, fmt):
+def parse_columns(text, fmt, sample=False):
+    if text is None and sample:
+        return []
     if text is None:
         raise Failure("Aucune colonne déclarée : le paramètre « columns » est obligatoire.")
     raw = parse_json_param("columns", text)
@@ -581,10 +523,11 @@ def _read_head(stream, size=HEAD_BYTES):
 class Source:
     """La source ouverte : `head` (premiers octets, décompressés), `label` (pour le journal), `size` (ou None)."""
 
-    def __init__(self, stream, label, size, closer=None):
+    def __init__(self, stream, label, size, closer=None, path=None):
         self.label = label
         self.size = size
         self._closer = closer
+        self.path = path  # fichier local (fichier d'une étape précédente) : une archive zip s'y lit en place
         head = _read_head(stream, 2)
         self.compressed = head[:2] == b"\x1f\x8b"
         if self.compressed:
@@ -601,6 +544,13 @@ class Source:
         self._opened = True
         raw = io.BufferedReader(_Chain(self.head, self._rest), 1 << 20)
         return io.TextIOWrapper(raw, encoding=encoding, newline=newline)
+
+    def binary(self):
+        """Le flux entier, en octets (décompressé) ; une seule lecture possible."""
+        if self._opened:
+            raise Failure("source déjà lue")
+        self._opened = True
+        return io.BufferedReader(_Chain(self.head, self._rest), 1 << 20)
 
     def head_text(self, encoding):
         """Le début, en texte (le dernier caractère peut-être coupé est écarté)."""
@@ -798,7 +748,7 @@ def open_source():
         path = input_path(env("SOURCE_INPUT"))
         handle = open(path, "rb")
         shown = os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in"))
-        return Source(handle, shown, os.path.getsize(path), handle.close)
+        return Source(handle, shown, os.path.getsize(path), handle.close, path)
     if given[0] == "SOURCE_OBJECT":
         name = env("SOURCE_OBJECT").strip()
         if not re.fullmatch(r"poad-sources/[^\0]+", name) or ".." in name.split("/"):
@@ -829,300 +779,6 @@ def open_source():
         raise _http_failure("Adresse %s" % shown, error) from None
     size = response.headers.get("Content-Length")
     return Source(response, shown, int(size) if size and size.isdigit() else None, response.close)
-
-
-# ---------------------------------------------------------------------------
-# Lecture JSON en flux : les éléments d'un tableau, un par un
-
-
-class JsonStream:
-    """Parcourt un document JSON jusqu'au tableau désigné par `path` et rend ses éléments un par un."""
-
-    _WS = re.compile(r"[ \t\r\n]*")
-
-    def __init__(self, handle):
-        self.handle = handle
-        self.buf = ""
-        self.pos = 0
-        self.eof = False
-        self.decoder = json.JSONDecoder(parse_constant=lambda _name: None)
-
-    def _fill(self, size=CHUNK_CHARS):
-        if self.eof:
-            return False
-        chunk = self.handle.read(size)
-        if not chunk:
-            self.eof = True
-            return False
-        self.buf = self.buf[self.pos:] + chunk
-        self.pos = 0
-        return True
-
-    def offset_hint(self):
-        return "vers le caractère %d du bloc lu" % self.pos
-
-    def peek(self):
-        while True:
-            self.pos = self._WS.match(self.buf, self.pos).end()
-            if self.pos < len(self.buf):
-                return self.buf[self.pos]
-            if not self._fill():
-                return ""
-
-    def expect(self, char, what):
-        if self.peek() != char:
-            found = self.peek()
-            raise Failure("JSON illisible : %s attendu, trouvé %s." % (what, "« %s »" % found if found else "la fin du fichier"))
-        self.pos += 1
-
-    def value(self):
-        """Décode la valeur qui commence à la position courante (après peek)."""
-        while True:
-            try:
-                value, end = self.decoder.raw_decode(self.buf, self.pos)
-            except ValueError as error:
-                if self.eof:
-                    raise Failure("JSON illisible : %s." % error.msg) from None
-                if len(self.buf) - self.pos > MAX_ELEMENT_CHARS:
-                    raise Failure("JSON illisible, ou un élément de plus de %d Mio : %s." % (MAX_ELEMENT_CHARS >> 20, error.msg)) from None
-                # Élément coupé par la fin du bloc : lire davantage (au moins autant que déjà en main)
-                self._fill(max(CHUNK_CHARS, len(self.buf) - self.pos))
-                continue
-            # Un nombre peut finir pile sur la fin du bloc et continuer dans le suivant
-            if end == len(self.buf) and not self.eof and self._fill():
-                continue
-            self.pos = end
-            return value
-
-    def seek_array(self, path, label):
-        """Avance jusqu'au tableau désigné par `path` (liste de clés et d'indices)."""
-        walked = []
-        for segment in path:
-            char = self.peek()
-            if char == "{" and isinstance(segment, str):
-                self.pos += 1
-                found = False
-                if self.peek() == "}":
-                    self.pos += 1
-                else:
-                    while True:
-                        if self.peek() != '"':
-                            raise Failure("JSON illisible : nom de clé attendu.")
-                        key = self.value()
-                        self.expect(":", "« : »")
-                        self.peek()
-                        if key == segment:
-                            found = True
-                            break
-                        self.value()  # valeur voisine, sans intérêt
-                        sep = self.peek()
-                        self.pos += 1
-                        if sep == "}":
-                            break
-                        if sep != ",":
-                            raise Failure("JSON illisible : « , » ou « } » attendu.")
-                if not found:
-                    raise Failure("root introuvable : pas de clé « %s » dans %s." % (segment, ".".join(map(str, walked)) or "la racine"))
-            elif char == "[" and isinstance(segment, int) and segment >= 0:
-                self.pos += 1
-                index = 0
-                while True:
-                    if self.peek() == "]":
-                        raise Failure("root introuvable : pas d'élément %d dans %s." % (segment, ".".join(map(str, walked)) or "la racine"))
-                    if index == segment:
-                        break
-                    self.value()
-                    sep = self.peek()
-                    self.pos += 1
-                    if sep != ",":
-                        raise Failure("root introuvable : pas d'élément %d dans %s." % (segment, ".".join(map(str, walked)) or "la racine"))
-                    index += 1
-            elif char == "":
-                raise Failure("JSON illisible : fichier vide ou tronqué.")
-            else:
-                raise Failure("root introuvable : « %s » n'existe pas dans %s." % (label, ".".join(map(str, walked)) or "la racine"))
-            walked.append(segment)
-        char = self.peek()
-        if char != "[":
-            if not path:
-                kind = "un objet" if char == "{" else ("vide" if char == "" else "une valeur simple")
-                raise Failure("La racine du fichier n'est pas un tableau (c'est %s) : précisez « root », le chemin du tableau de lignes (par exemple data.items)." % kind)
-            raise Failure("root « %s » ne désigne pas un tableau." % label)
-        self.pos += 1
-
-    def elements(self):
-        if self.peek() == "]":
-            self.pos += 1
-            return
-        while True:
-            if self.peek() == "":
-                raise Failure("JSON illisible : fichier tronqué dans le tableau de lignes.")
-            yield self.value()
-            sep = self.peek()
-            self.pos += 1
-            if sep == "]":
-                return
-            if sep != ",":
-                raise Failure("JSON illisible : « , » ou « ] » attendu après une ligne%s." % ("" if sep else " (fichier tronqué)"))
-
-
-def first_char(src):
-    for char in src.head_text("utf-8-sig"):
-        if not char.isspace():
-            return char
-    return ""
-
-
-def read_json(src, fmt, root_text):
-    if root_text is not None:
-        try:
-            root = parse_path(root_text)
-        except ValueError as error:
-            raise Failure("Le paramètre « root » : %s." % error) from None
-        label = root_text.strip()
-    elif fmt == "geojson" and first_char(src) != "[":
-        root, label = ["features"], "features"
-    else:
-        root, label = [], ""
-    handle = src.text("utf-8-sig")
-    stream = JsonStream(handle)
-    stream.seek_array(root, label)
-    yield from enumerate(stream.elements(), 1)
-
-
-def read_jsonl(src, problems):
-    handle = src.text("utf-8-sig", newline=None)
-    decoder = json.JSONDecoder(parse_constant=lambda _name: None)
-    seen = 0
-    good = 0
-    for number, line in enumerate(handle, 1):
-        text = line.strip()
-        if not text:
-            continue
-        seen += 1
-        try:
-            value = decoder.decode(text)
-        except ValueError as error:
-            problems.add(number, None, text, "ligne JSON illisible (%s), ignorée" % error.msg)
-            if good == 0 and seen >= 1000:
-                raise Failure("Fichier JSONL illisible : aucune des 1000 premières lignes n'est du JSON.") from None
-            continue
-        good += 1
-        yield number, value
-    if seen and not good:
-        raise Failure("Fichier JSONL illisible : aucune ligne n'est du JSON.")
-
-
-def sniff_delimiter(src, encoding):
-    """Le séparateur qui découpe les premières lignes en un même nombre de champs (au moins 2) ; « , » sinon."""
-    sample = src.head_text(encoding)
-    lines = sample.splitlines()
-    if len(src.head) == HEAD_BYTES and len(lines) > 1:
-        lines = lines[:-1]  # dernière ligne peut-être coupée
-    lines = [line for line in lines[:50] if line.strip()]
-    best, best_fields = ",", 1
-    for delimiter in (",", ";", "\t", "|"):
-        try:
-            counts = {len(record) for record in csv.reader(lines, delimiter=delimiter)}
-        except csv.Error:
-            continue
-        if len(counts) == 1:
-            fields = counts.pop()
-            if fields > best_fields:
-                best, best_fields = delimiter, fields
-    return best
-
-
-# Position d'une colonne CSV : « #1 » pour la première. Sert quand l'en-tête est vide ou en double (fichier exporté
-# par pandas avec son index : première colonne sans nom ; deux colonnes « Prime Video »).
-_POSITION_RE = re.compile(r"#([1-9][0-9]*)")
-# Ce qu'écrivait l'assistant de la console avant meta 1.42.1 pour une colonne d'en-tête vide (« colonne_1 ») : relu
-# comme sa position, seulement si l'en-tête à cette position est vide et qu'aucune colonne ne porte ce nom.
-_LEGACY_EMPTY_RE = re.compile(r"colonne_([1-9][0-9]*)")
-
-
-def csv_position(source):
-    """« #3 » → 3 (position à partir de 1) ; None si source n'est pas une position."""
-    if not isinstance(source, str):
-        return None
-    match = _POSITION_RE.fullmatch(source.strip())
-    return int(match.group(1)) if match else None
-
-
-def csv_column_index(source, header):
-    """Index (à partir de 0) de la colonne « from » dans l'en-tête, ou None. Ordre : position « #N » (toujours une
-    position, même si une colonne s'appelle « #N »), nom exact, nom sans espaces autour (première occurrence),
-    numéro « 0 », « 1 »… (0 = première), puis l'ancien « colonne_N » d'une colonne d'en-tête vide."""
-    if isinstance(source, int) and not isinstance(source, bool):
-        return source
-    position = csv_position(source)
-    if position is not None:
-        return position - 1 if position <= len(header) else None
-    for index, name in enumerate(header):
-        if name == source:
-            return index
-    wanted = source.strip()
-    for index, name in enumerate(header):
-        if name.strip() == wanted:
-            return index
-    if re.fullmatch(r"\d+", wanted):
-        return int(wanted)
-    legacy = _LEGACY_EMPTY_RE.fullmatch(wanted)
-    if legacy:
-        index = int(legacy.group(1)) - 1
-        if index < len(header) and not header[index].strip():
-            return index
-    return None
-
-
-def read_csv(src, options, columns):
-    encoding = options["encoding"]
-    if encoding.lower().replace("_", "-") in ("utf-8", "utf8"):
-        encoding = "utf-8-sig"  # BOM éventuel retiré
-    delimiter = options["delimiter"]
-    if delimiter is None:
-        delimiter = sniff_delimiter(src, encoding)
-        if delimiter != ",":
-            info("séparateur CSV détecté : %s" % ("tabulation" if delimiter == "\t" else "« %s »" % delimiter))
-    csv.field_size_limit(CSV_FIELD_LIMIT)
-    handle = src.text(encoding)
-    reader = csv.reader(handle, delimiter=delimiter, quotechar=options["quote"], strict=False)
-    if options["header"]:
-        header = None
-        for record in reader:
-            if record:
-                header = record
-                break
-        if header is None:
-            return
-        for column in columns:
-            column.csv_index = csv_column_index(column.source, header)
-            if column.csv_index is None:
-                shown = ", ".join("« %s »" % h for h in header[:30])
-                position = csv_position(column.source)
-                if position is not None:
-                    raise Failure("Colonne CSV introuvable : « %s » (pour « %s ») : l'en-tête n'a que %d colonne(s)." % (column.source, column.name, len(header)))
-                raise Failure(
-                    "Colonne CSV introuvable : « %s » (pour « %s »). En-tête : %s. Une colonne sans nom ou en double se désigne par sa position : \"#1\" pour la première."
-                    % (column.source, column.name, shown)
-                )
-            if isinstance(column.source, str) and _LEGACY_EMPTY_RE.fullmatch(column.source.strip()) and column.source.strip() not in {h.strip() for h in header}:
-                log("colonne « %s » : « %s » lu comme la colonne n° %d, à l'en-tête vide ; écrivez from: \"#%d\"" % (column.name, column.source, column.csv_index + 1, column.csv_index + 1))
-    else:
-        for column in columns:
-            source = column.source
-            position = csv_position(source)
-            if position is not None:
-                column.csv_index = position - 1
-            elif isinstance(source, int) or re.fullmatch(r"\d+", str(source).strip()):
-                column.csv_index = int(source)
-            else:
-                raise Failure("La colonne « %s » : sans en-tête (csv.header false), « from » est une position : \"#1\" pour la première (ou un numéro, 0 pour la première)." % column.name)
-    number = 0
-    for record in reader:
-        if record:
-            number += 1
-            yield number, record
 
 
 # ---------------------------------------------------------------------------
@@ -1424,20 +1080,92 @@ def serialize(number, row, problems):
     return line
 
 
+def parse_sample(text):
+    if text is None:
+        return None
+    try:
+        value = int(text.strip())
+    except ValueError:
+        raise Failure("Le paramètre « sample » est un nombre de lignes (1 à %d)." % SAMPLE_MAX_ROWS) from None
+    if value < 1 or value > SAMPLE_MAX_ROWS:
+        raise Failure("Le paramètre « sample » est un nombre de lignes (1 à %d)." % SAMPLE_MAX_ROWS)
+    return value
+
+
+def _clip(value, depth=0):
+    """Valeur gardée dans l'échantillon : texte long coupé, géométrie lourde réduite (sa forme suffit)."""
+    if isinstance(value, str):
+        return value if len(value) <= SAMPLE_VALUE_CHARS else value[:SAMPLE_VALUE_CHARS] + "…"
+    if isinstance(value, dict):
+        if value.get("type") in GEOMETRY_TYPES and depth < 4:
+            if len(json.dumps(value, separators=(",", ":"))) > 20000:
+                if value["type"] == "GeometryCollection":
+                    return {"type": "GeometryCollection", "geometries": [_clip(g, depth + 1) for g in (value.get("geometries") or [])[:5]]}
+                return {"type": value["type"], "coordinates": _first_items(value.get("coordinates"), 3)}
+            return value
+        if depth > 8:
+            return None
+        return {k: _clip(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        if depth > 8:
+            return None
+        return [_clip(v, depth + 1) for v in value[:200]]
+    return value
+
+
+def _first_items(value, levels):
+    if isinstance(value, list) and value and isinstance(value[0], list):
+        return [_first_items(v, levels) for v in value[:20]]
+    return value
+
+
+def take_sample(rows, fmt, ctx, limit):
+    """Les premières lignes, telles que lues (avant colonnes et conversions), bornées en nombre, octets et temps."""
+    out = []
+    size = 0
+    fields = {}
+    complete = True
+    for _number, record in rows:
+        if not isinstance(record, dict):
+            continue
+        clipped = _clip(record)
+        text = json.dumps(clipped, ensure_ascii=False, separators=(",", ":"), allow_nan=False, default=str)
+        if out and size + len(text) > SAMPLE_OUTPUT_BYTES:
+            complete = False
+            break
+        out.append(clipped)
+        size += len(text)
+        for key in record:
+            fields.setdefault(key, None)
+        if len(out) >= limit or ctx.late():
+            complete = False
+            break
+    return out, list(fields), complete, size
+
+
 def run():
     started = time.monotonic()
     fmt = (env("SOURCE_FORMAT") or "").strip().lower()
     if fmt not in FORMATS:
         raise Failure("Le paramètre « format » doit valoir %s (reçu : « %s »)." % (", ".join(FORMATS), fmt))
-    columns = parse_columns(env("SOURCE_COLUMNS"), fmt)
+    sample = parse_sample(env("SOURCE_SAMPLE"))
+    columns = parse_columns(env("SOURCE_COLUMNS"), fmt, sample is not None)
     root_text = env("SOURCE_ROOT")
-    if root_text is not None and fmt in ("csv", "jsonl"):
+    if root_text is not None and fmt not in ("json", "geojson"):
         log("« root » ignoré pour le format %s" % fmt)
         root_text = None
     options = parse_csv_options(env("SOURCE_CSV")) if fmt == "csv" else None
     if env("SOURCE_CSV") is not None and fmt != "csv":
         log("« csv » ignoré pour le format %s" % fmt)
+    raw_options = env("SOURCE_OPTIONS")
+    if raw_options is not None and fmt not in OPTION_FORMATS:
+        log("« options » ignoré pour le format %s" % fmt)
+        raw_options = None
+    format_options = parse_reader_options(fmt, parse_json_param("options", raw_options) if raw_options is not None else None)
     load = env("SOURCE_LOAD")
+    if load is not None and sample is not None:
+        log("« load » ignoré pour un échantillon")
+        load = None
     if load is not None:
         load = load.strip()
         if not RUN_ID_RE.match(load):
@@ -1446,16 +1174,19 @@ def run():
     pg = Pg() if load is not None else None
 
     src = open_source()
+    problems = Problems()
+    ctx = Context(problems, sample=sample is not None, deadline=started + SAMPLE_SECONDS if sample is not None else None)
     try:
         size = " (%s%s)" % (mib(src.size), ", gzip" if src.compressed else "") if src.size is not None else (" (gzip)" if src.compressed else "")
-        info("lecture de %s%s, format %s, %d colonne(s)%s" % (src.label, size, fmt, len(columns), ", chargement en base" if pg else ""))
-        problems = Problems()
+        what = "échantillon de %d ligne(s)" % sample if sample is not None else "%d colonne(s)" % len(columns)
+        info("lecture de %s%s, format %s, %s%s" % (src.label, size, fmt, what, ", chargement en base" if pg else ""))
         if fmt == "csv":
-            rows = read_csv(src, options, columns)
-        elif fmt == "jsonl":
-            rows = read_jsonl(src, problems)
+            reader_options = {"csv": options, "columns": columns}
+        elif fmt in ("json", "geojson", "jsonl"):
+            reader_options = {"format": fmt, "root": root_text}
         else:
-            rows = read_json(src, fmt, root_text)
+            reader_options = format_options
+        rows = read_with(fmt, src, reader_options, ctx)
         counter = {"rows": 0, "bytes": 0}
 
         def lines():
@@ -1481,17 +1212,25 @@ def run():
                 yield b"".join(parts)
 
         try:
-            if pg:
+            if sample is not None:
+                try:
+                    sampled, fields, complete, sampled_bytes = take_sample(rows, fmt, ctx, sample)
+                finally:
+                    rows.close()  # lecteur arrêté avant la fin : sa copie sur disque (archive) est retirée tout de suite
+                counter["rows"] = len(sampled)
+                counter["bytes"] = sampled_bytes
+                result = {"sample": {"format": fmt, "rows": sampled, "fields": fields, "complete": complete, "details": ctx.details, "options": _public_options(fmt, format_options, ctx)}}
+            elif pg:
                 result = load_rows(pg, load, chunks())
             else:
                 result = write_rows(lines(), counter)
         except UnicodeDecodeError as error:
-            hint = " : précisez csv.encoding (par exemple windows-1252)" if fmt == "csv" else " : un fichier JSON doit être en UTF-8"
+            hint = " : précisez csv.encoding (par exemple windows-1252)" if fmt == "csv" else " : un fichier %s doit être en UTF-8" % fmt.upper()
             raise Failure("Le fichier n'est pas encodé en %s (octet illisible à la position %d)%s." % (options["encoding"] if fmt == "csv" else "UTF-8", error.start, hint)) from None
         except csv.Error as error:
             raise Failure("CSV illisible : %s." % error) from None
         except (gzip.BadGzipFile, EOFError, _zlib.error) as error:
-            raise Failure("Fichier gzip illisible : %s." % error) from None
+            raise Failure("Fichier compressé illisible : %s." % error) from None
         except (urllib.error.URLError, socket.timeout, ConnectionError) as error:
             raise Failure("Lecture de la source interrompue : %s." % getattr(error, "reason", error)) from None
     finally:
@@ -1499,13 +1238,68 @@ def run():
         if pg:
             pg.close()
 
+    found = describe_details(fmt, ctx.details)
+    if found:
+        info(found)
     peak = max_rss_bytes()
-    where = "chargée(s) dans _poad.source_rows" if pg else "écrite(s) dans %s" % OUTPUT_NAME
+    if sample is not None:
+        where = "rendue(s) dans l'échantillon"
+    else:
+        where = "chargée(s) dans _poad.source_rows" if pg else "écrite(s) dans %s" % OUTPUT_NAME
     info("%d ligne(s) %s (%s) en %.1f s%s" % (counter["rows"], where, mib(counter["bytes"]), time.monotonic() - started, ", mémoire max %s" % mib(peak) if peak else ""))
     if problems.count:
         detail = ", ".join("%s : %d" % (name, n) for name, n in sorted(problems.by_column.items()))
         log("%d problème(s) de conversion (%s)" % (problems.count, detail))
     return dict(result, rows=counter["rows"], problems={"count": problems.count, "examples": problems.examples})
+
+
+def parse_reader_options(fmt, raw):
+    if fmt not in OPTION_FORMATS:
+        return {}
+    return parse_options(fmt, raw)
+
+
+def _public_options(fmt, options, ctx):
+    """Les options telles qu'à écrire dans la déclaration (bloc origin.<format>) : ce qui a été lu, ou deviné."""
+    if fmt in ("xlsx", "ods"):
+        out = {}
+        if ctx.details.get("sheet") is not None:
+            out["sheet"] = ctx.details["sheet"]
+        if options.get("header") is False:
+            out["header"] = False
+        elif ctx.details.get("header_row"):
+            out["header"] = ctx.details["header_row"]
+        return out
+    if fmt == "xml":
+        out = {}
+        if ctx.details.get("records"):
+            out["records"] = ctx.details["records"]
+        if options.get("namespaces"):
+            out["namespaces"] = options["namespaces"]
+        return out
+    if fmt == "ics" and options.get("expand"):
+        expand = options["expand"]
+        out = {"until": (expand["until"] - datetime.timedelta(days=1)).date().isoformat() if expand["until"].time() == datetime.time() else expand["until"].isoformat()}
+        if expand.get("from") is not None:
+            out["from"] = expand["from"].date().isoformat() if expand["from"].time() == datetime.time() else expand["from"].isoformat()
+        return {"expand": out}
+    if fmt == "gpx" and options.get("kinds") and tuple(options["kinds"]) != ("wpt", "rte", "trk"):
+        return {"kinds": list(options["kinds"])}
+    return {}
+
+
+def describe_details(fmt, details):
+    """Ce que le lecteur a trouvé, en une ligne de journal (jamais une valeur du fichier, sauf les noms de feuilles
+    et de colonnes, qui sont la forme du fichier)."""
+    if fmt in ("xlsx", "ods") and details.get("sheet") is not None:
+        return "feuille « %s » (%d feuille(s) dans le classeur), en-tête ligne %s" % (details["sheet"], len(details.get("sheets") or []), details.get("header_row", "—"))
+    if fmt == "xml" and details.get("records"):
+        return "enregistrements « %s »" % details["records"]
+    if fmt == "ics" and "events" in details:
+        return "%d événement(s) VEVENT dans le calendrier" % details["events"]
+    if fmt in ("kml", "kmz") and "placemarks" in details:
+        return "%d Placemark(s)%s" % (details["placemarks"], " (document %s)" % details["document"] if details.get("document") else "")
+    return None
 
 
 def load_rows(pg, run_id, chunks):
