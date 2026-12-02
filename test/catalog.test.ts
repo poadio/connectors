@@ -22,7 +22,7 @@ describe("catalogue réel", () => {
   test("est valide", () => {
     const { errors, catalog } = validateCatalog(ROOT);
     expect(errors).toEqual([]);
-    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "http-request", "mediainfo", "postgres"]);
+    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "http-request", "mediainfo", "postgres", "source-read"]);
     expect(catalog.credentials.map((credential) => credential.type)).toEqual(["api_key", "http_header", "mysql", "postgres", "s3", "sftp"]);
   });
 
@@ -43,7 +43,7 @@ describe("catalogue réel", () => {
     const second = buildCatalog(ROOT);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     expect(first.version).toBe(1);
-    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "http-request", "mediainfo", "postgres"]);
+    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "http-request", "mediainfo", "postgres", "source-read"]);
     const http = first.connectors.find((connector) => connector.id === "http-request");
     expect(String(http?.scriptContent)).toContain("poad_output_file");
     const custom = first.connectors.find((connector) => connector.id === "custom-image");
@@ -175,6 +175,13 @@ describe("fiches invalides", () => {
 
   test("script valide accepté", () => {
     expect(errorsFor((f) => (f.script = "run.sh"), { files: { "run.sh": "#!/bin/sh\necho bonjour\n" } })).toEqual([]);
+  });
+
+  test.skipIf(!Bun.which("python3"))("script Python vérifié par python3, pas par sh", () => {
+    const valid = "#!/usr/bin/env python3\nimport sys\nif True:\n    print('bonjour (sans sh)')\n";
+    expect(errorsFor((f) => (f.script = "run.py"), { files: { "run.py": valid } })).toEqual([]);
+    const errors = errorsFor((f) => (f.script = "run.py"), { files: { "run.py": "def f(:\n    pass\n" } });
+    expect(errors.join("\n")).toMatch(/connectors\/demo\/run\.py: script refusé par python3 : SyntaxError/);
   });
 
   test("le cas custom sans image est accepté, et lui seul", () => {

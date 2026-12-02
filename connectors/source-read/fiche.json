@@ -1,0 +1,72 @@
+{
+  "id": "source-read",
+  "version": "1.0.0",
+  "name": "Lire une source",
+  "description": "Lit un fichier JSON, GeoJSON, CSV ou JSONL reçu d'une étape précédente, garde les colonnes déclarées, convertit leurs valeurs et dépose les lignes dans rows.jsonl.",
+  "category": "file",
+  "tags": ["etl", "source", "json", "geojson", "csv", "jsonl", "import", "transformation"],
+  "image": "python:3.14.10-alpine3.24",
+  "script": "run.py",
+  "command": ["python3", "-I", "-u", "/poad/run.sh"],
+  "parameters": [
+    {
+      "key": "input",
+      "label": "Fichier à lire",
+      "type": "text",
+      "required": true,
+      "env": "SOURCE_INPUT",
+      "help": "Chemin du fichier sous /files/in : nom de l'étape qui l'a produit, puis nom du fichier.",
+      "placeholder": "telecharger/source.json"
+    },
+    {
+      "key": "format",
+      "label": "Format",
+      "type": "choice",
+      "required": true,
+      "options": [
+        { "value": "json", "label": "JSON" },
+        { "value": "geojson", "label": "GeoJSON" },
+        { "value": "csv", "label": "CSV" },
+        { "value": "jsonl", "label": "JSONL (une ligne JSON par ligne)" }
+      ],
+      "env": "SOURCE_FORMAT"
+    },
+    {
+      "key": "columns",
+      "label": "Colonnes",
+      "type": "code",
+      "language": "json",
+      "required": true,
+      "env": "SOURCE_COLUMNS",
+      "help": "Objet { \"colonne\": { \"from\": \"chemin\", \"transform\": \"…\" } }. from : chemin dans une ligne (nom, a.b, coordinates[0]) ; en GeoJSON, « nom » vaut properties.nom et « geometry » la géométrie ; en CSV, le nom de la colonne d'en-tête (ou son numéro). Sans from : le nom de la colonne. transform : text, trim, number, integer, boolean, date, geojson ou json.",
+      "placeholder": "{ \"nom\": { \"from\": \"name\", \"transform\": \"trim\" }, \"population\": { \"from\": \"stats.population\", \"transform\": \"integer\" } }"
+    },
+    {
+      "key": "root",
+      "label": "Tableau des lignes",
+      "type": "text",
+      "env": "SOURCE_ROOT",
+      "help": "Chemin du tableau de lignes dans le document (data.items). Par défaut : la racine si c'est un tableau ; features pour du GeoJSON.",
+      "placeholder": "data.items",
+      "showIf": { "format": ["json", "geojson"] }
+    },
+    {
+      "key": "csv",
+      "label": "Options CSV",
+      "type": "code",
+      "language": "json",
+      "env": "SOURCE_CSV",
+      "help": "{ \"delimiter\": \",\", \"header\": true, \"encoding\": \"utf-8\" }. Sans delimiter : « , », ou « ; » / tabulation / « | » si la première ligne n'a aucune virgule.",
+      "placeholder": "{ \"delimiter\": \";\", \"header\": true }",
+      "showIf": { "format": ["csv"] }
+    }
+  ],
+  "outputs": [
+    { "key": "rows", "type": "number", "description": "Nombre de lignes écrites dans le fichier." },
+    { "key": "file", "type": "string", "description": "Nom du fichier déposé : rows.jsonl, une ligne JSON par ligne, avec les seules colonnes déclarées." },
+    { "key": "problems", "type": "object", "description": "{ count, examples } : valeurs non converties (gardées à null) ; 20 exemples au plus, { row, column, value, message }." }
+  ],
+  "produces": ["file"],
+  "resources": { "cpu": 1, "memory": "512Mi" },
+  "timeout": 900
+}
