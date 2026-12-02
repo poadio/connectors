@@ -33,7 +33,7 @@ bun run build      # écrit dist/catalog.json
 | `http-request` | internet | `curlimages/curl:8.11.1` | requête HTTP, rend code, en-têtes et corps |
 | `postgres` | database | `postgres:17.2-alpine` | requête SQL, rend les lignes en JSON |
 | `mediainfo` | video | `alpine:3.20.3` | durée, codec et dimensions d'un média (**provisoire**, voir plus bas) |
-| `source-read` | file | `python:3.14.10-alpine3.24` | lit un JSON, GeoJSON, CSV ou JSONL reçu, rend les colonnes déclarées dans `rows.jsonl` |
+| `source-read` | file | `python:3.14.10-alpine3.24` | lit un JSON, GeoJSON, CSV ou JSONL (fichier reçu, fichier envoyé ou adresse, gzip reconnu), rend les colonnes déclarées dans `rows.jsonl` ou les charge en flux dans la base (`load`) |
 | `custom-image` | code | choisie par l'utilisateur | n'importe quelle image Docker |
 
 ## Fiche d'un connecteur
@@ -223,7 +223,7 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 
 **source-read**
 
-Paramètres : `input` (chemin sous `/files/in`, `<étape>/<fichier>`), `format` (`json`, `geojson`, `csv`, `jsonl`), `columns` (`{ "<colonne>": { "from": "<chemin>", "transform": "<nom>" } }`), `root` (JSON, GeoJSON) et `csv` (CSV) facultatifs. Résultat : `{ rows, file: "rows.jsonl", problems: { count, examples } }` ; le fichier est écrit dans `$POAD_FILES_OUT` (ou déposé par `PUT …/files/rows.jsonl` si ce dossier manque).
+Paramètres : une origine parmi `input` (chemin sous `/files/in`, `<étape>/<fichier>`), `object` (fichier envoyé, `poad-sources/<chemin>`, lu en flux par `GET $POAD_STEP_URL/object` avec le jeton de l'étape, flows 0.10+) et `url` (adresse http(s) lue en flux, `headers` sans secret), `format` (`json`, `geojson`, `csv`, `jsonl`), `columns` (`{ "<colonne>": { "from": "<chemin>", "transform": "<nom>" } }`), `root` (JSON, GeoJSON) et `csv` (CSV) facultatifs. Résultat : `{ rows, file: "rows.jsonl", problems: { count, examples } }` ; le fichier est écrit dans `$POAD_FILES_OUT` (ou déposé par `PUT …/files/rows.jsonl` si ce dossier manque).
 
 - Lecture en flux : CSV et JSONL ligne à ligne ; JSON et GeoJSON élément par élément du tableau de lignes (`json.raw_decode` sur un tampon glissant). Mesuré dans l'image, limite mémoire 64 Mio : GeoJSON de 104 Mio (35 000 polygones) en 4 s, 29 Mio de mémoire au plus ; JSON de 5 Mio (35 000 lignes) en 0,3 s. La mémoire suit la plus grosse ligne, pas le fichier : une Feature seule de 15 Mio (700 000 sommets) monte à 196 Mio ; d'où 512 Mio dans la fiche, et une ligne (élément du tableau) de plus de 32 Mio refusée.
 - `from` : chemin à points et crochets (`a.b`, `coordinates[0]`, `tags[-1]`, `["clé.avec.point"]`) ; absent, c'est le nom de la colonne. GeoJSON : une ligne par Feature ; `geometry` est la géométrie, `properties.x` une propriété, `x` un raccourci de `properties.x` (pour `id`, `type`, `bbox` : la propriété si elle existe, sinon le membre de la Feature). CSV : nom de la colonne d'en-tête (exact, puis sans espaces autour) ou numéro (0 = première) ; une colonne d'en-tête absente fait échouer l'étape.
@@ -233,7 +233,9 @@ Paramètres : `input` (chemin sous `/files/in`, `<étape>/<fichier>`), `format` 
 - Valeur absente → `null`. Valeur non convertible → `null` et un problème compté ; l'étape n'échoue pas. 20 exemples au plus (`{ row, column, value, message }`, valeur tronquée à 80 caractères). En JSONL, une ligne illisible est ignorée et comptée.
 - Échecs : fichier absent (les fichiers reçus sont listés), chemin hors de `/files/in`, format inconnu, aucune colonne, transformation inconnue, JSON illisible ou tronqué, `root` introuvable ou qui n'est pas un tableau, fichier mal encodé.
 - Le journal ne cite aucune valeur lue : nombre de lignes, durée, mémoire, problèmes par colonne.
-- Taille : `rows.jsonl` a à peu près la taille des colonnes gardées ; au-delà de 50 Mo (taille par défaut d'un fichier d'étape), un avertissement est écrit au journal et le dépôt peut être refusé.
+- `load` (1.1.0) : identifiant de l'exécution (`{{ execution.id }}`) et credential `project-db`. Les lignes ne passent plus par `rows.jsonl` : elles partent en flux, par paquets d'un Mio, dans `COPY _poad.source_rows (doc) FROM STDIN` (une transaction : lignes d'une tentative précédente retirées, `poad.source_run` posé, tout ou rien ; une erreur de lecture au milieu annule le COPY). Le client Postgres est dans `run.py` (protocole v3, SCRAM-SHA-256, md5, TLS selon `PGSSLMODE`) : bibliothèque standard, mot de passe jamais dans une ligne de commande ni au journal. Aucun fichier d'étape : pas de plafond de taille (mesuré : 1,5 million de lignes CSV, ~110 Mo, 7 s, 41 Mio de mémoire au plus). Résultat : `{ rows, loaded: true, problems }`.
+- gzip : reconnu à ses deux premiers octets, quelle que soit l'origine, et décompressé à la volée.
+- Taille : sans `load`, `rows.jsonl` a à peu près la taille des colonnes gardées ; au-delà de 50 Mo (taille par défaut d'un fichier d'étape), un avertissement est écrit au journal et le dépôt peut être refusé.
 
 **mediainfo** — provisoire
 

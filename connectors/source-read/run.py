@@ -1,7 +1,26 @@
 #!/usr/bin/env python3
-# Connecteur source-read : lit un fichier reçu d'une étape précédente (json,
-# geojson, csv, jsonl), garde les colonnes déclarées, convertit chaque valeur
-# (transform) et écrit une ligne JSON par ligne dans rows.jsonl.
+# Connecteur source-read : lit une source (json, geojson, csv, jsonl), garde les
+# colonnes déclarées, convertit chaque valeur (transform) et rend une ligne JSON
+# par ligne.
+#
+# D'où viennent les octets (un seul des trois) :
+#   input   fichier reçu d'une étape précédente (/files/in/<étape>/<nom>) ;
+#   object  objet du bucket système poad-sources (fichier envoyé) : lu en flux
+#           par GET $POAD_STEP_URL/object, avec le jeton de l'étape (flows 0.10+) ;
+#   url     adresse http(s), lue en flux (headers : en-têtes sans secret).
+# Un fichier compressé en gzip est reconnu à ses premiers octets et décompressé
+# à la volée.
+#
+# Où vont les lignes :
+#   sans « load » : rows.jsonl, fichier d'étape (plafonné par l'exécuteur) ;
+#   avec « load » (identifiant de l'exécution) et le credential project-db :
+#           COPY … FROM STDIN dans _poad.source_rows, dans une transaction (les
+#           lignes d'une tentative précédente de la même exécution sont retirées
+#           d'abord). Aucun fichier intermédiaire : la mémoire tient en un
+#           élément et un tampon d'envoi, quelle que soit la taille de la source.
+#           Le client Postgres est ici (protocole v3, SCRAM-SHA-256 / md5,
+#           TLS si PGSSLMODE le demande) : le mot de passe ne quitte pas la
+#           mémoire du processus, ni ligne de commande ni journal.
 #
 # Monté en /poad/run.sh et lancé par « python3 -I -u /poad/run.sh » (voir
 # fiche.json). Bibliothèque standard seulement : aucune dépendance installée.
@@ -18,16 +37,26 @@
 # Journal : avancement sur stdout (info), avertissements et erreurs sur stderr (warn). Jamais de valeur lue
 # dans le fichier, jamais de jeton.
 
+import base64
 import csv
 import datetime
+import gzip
+import hashlib
+import hmac
+import io
 import json
 import math
 import os
 import re
+import select
+import socket
+import ssl
+import struct
 import sys
 import time
 import urllib.error
 import urllib.request
+import zlib as _zlib
 
 OUTPUT_NAME = "rows.jsonl"
 MAX_EXAMPLES = 20  # exemples de problèmes rendus dans le résultat
@@ -37,6 +66,10 @@ MAX_ELEMENT_CHARS = 32 << 20  # une ligne JSON (élément du tableau) plus gross
 CSV_FIELD_LIMIT = 64 << 20  # un champ CSV peut porter une géométrie (WKT…)
 LARGE_OUTPUT_BYTES = 50 << 20  # au-delà, le fichier dépasse la taille par défaut d'un fichier d'étape
 PROGRESS_EVERY = 50000
+HEAD_BYTES = 1 << 16  # début de la source gardé pour deviner le séparateur CSV et la forme du JSON
+READ_TIMEOUT = 120  # secondes sans recevoir un octet de l'origine : abandon
+COPY_CHUNK = 1 << 20  # lignes envoyées à Postgres par paquets d'un Mio
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 
 FORMATS = ("json", "geojson", "csv", "jsonl")
 TRANSFORMS = ("text", "trim", "number", "integer", "boolean", "date", "geojson", "json")
@@ -502,6 +535,132 @@ def input_path(text):
 
 
 # ---------------------------------------------------------------------------
+# Origine : un flux d'octets, lu une seule fois, dont le début est gardé
+
+
+class _Chain(io.RawIOBase):
+    """Rend d'abord `prefix`, puis la suite de `rest` (un objet qui a read)."""
+
+    def __init__(self, prefix, rest):
+        self.prefix = memoryview(prefix)
+        self.rest = rest
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self.prefix.nbytes:
+            n = min(len(buffer), self.prefix.nbytes)
+            buffer[:n] = self.prefix[:n]
+            self.prefix = self.prefix[n:]
+            return n
+        if self.rest is None:
+            return 0
+        data = self.rest.read(len(buffer))
+        if not data:
+            return 0
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def _read_head(stream, size=HEAD_BYTES):
+    parts = []
+    left = size
+    while left > 0:
+        chunk = stream.read(left)
+        if not chunk:
+            break
+        parts.append(chunk)
+        left -= len(chunk)
+    return b"".join(parts)
+
+
+class Source:
+    """La source ouverte : `head` (premiers octets, décompressés), `label` (pour le journal), `size` (ou None)."""
+
+    def __init__(self, stream, label, size, closer=None):
+        self.label = label
+        self.size = size
+        self._closer = closer
+        head = _read_head(stream, 2)
+        self.compressed = head[:2] == b"\x1f\x8b"
+        if self.compressed:
+            stream = gzip.GzipFile(fileobj=io.BufferedReader(_Chain(head, stream), 1 << 20), mode="rb")
+            head = b""
+        self.head = head + _read_head(stream, HEAD_BYTES - len(head))
+        self._rest = stream
+        self._opened = False
+
+    def text(self, encoding, newline=""):
+        """Le flux entier, en texte ; une seule lecture possible."""
+        if self._opened:
+            raise Failure("source déjà lue")
+        self._opened = True
+        raw = io.BufferedReader(_Chain(self.head, self._rest), 1 << 20)
+        return io.TextIOWrapper(raw, encoding=encoding, newline=newline)
+
+    def head_text(self, encoding):
+        """Le début, en texte (le dernier caractère peut-être coupé est écarté)."""
+        return self.head.decode(encoding, errors="ignore")
+
+    def close(self):
+        if self._closer:
+            try:
+                self._closer()
+            except OSError:
+                pass
+
+
+def _http_failure(what, error):
+    if isinstance(error, urllib.error.HTTPError):
+        return Failure("%s : HTTP %d%s." % (what, error.code, " (objet introuvable : envoyez le fichier de nouveau)" if error.code == 404 and what.startswith("Fichier envoyé") else ""))
+    return Failure("%s injoignable : %s." % (what, getattr(error, "reason", error)))
+
+
+def open_source():
+    given = [name for name in ("SOURCE_INPUT", "SOURCE_OBJECT", "SOURCE_URL") if env(name) is not None]
+    if not given:
+        raise Failure("Rien à lire : donnez « input » (fichier d'une étape précédente), « object » (fichier envoyé) ou « url » (adresse http(s)).")
+    if len(given) > 1:
+        raise Failure("Une seule origine à la fois : « input », « object » ou « url » (reçu : %s)." % ", ".join(name[7:].lower() for name in given))
+    if given[0] == "SOURCE_INPUT":
+        path = input_path(env("SOURCE_INPUT"))
+        handle = open(path, "rb")
+        shown = os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in"))
+        return Source(handle, shown, os.path.getsize(path), handle.close)
+    if given[0] == "SOURCE_OBJECT":
+        name = env("SOURCE_OBJECT").strip()
+        if not re.fullmatch(r"poad-sources/[^\0]+", name) or ".." in name.split("/"):
+            raise Failure("Le paramètre « object » est le chemin d'un fichier envoyé : poad-sources/<chemin> (reçu : « %s »)." % name)
+        base, token = _step_url()
+        request = urllib.request.Request(base + "/object", headers={"Authorization": "Bearer " + token})
+        try:
+            response = urllib.request.urlopen(request, timeout=READ_TIMEOUT)
+        except (urllib.error.URLError, OSError) as error:
+            raise _http_failure("Fichier envoyé « %s »" % name, error) from None
+        size = response.headers.get("Content-Length")
+        return Source(response, name, int(size) if size and size.isdigit() else None, response.close)
+    url = env("SOURCE_URL").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise Failure("Le paramètre « url » doit être une adresse http:// ou https://.")
+    headers = {"User-Agent": "poad-source-read"}
+    if env("SOURCE_HEADERS") is not None:
+        raw = parse_json_param("headers", env("SOURCE_HEADERS"))
+        if not isinstance(raw, dict) or any(not isinstance(k, str) or not isinstance(v, (str, int, float)) for k, v in raw.items()):
+            raise Failure("Le paramètre « headers » est un objet { \"En-tête\": \"valeur\" }.")
+        headers.update({k: str(v) for k, v in raw.items()})
+    shown = re.sub(r"\?.*$", "", url)  # sans les paramètres : jamais dans le journal
+    try:
+        response = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=READ_TIMEOUT)
+    except ValueError:
+        raise Failure("Adresse illisible : « %s »." % shown) from None
+    except (urllib.error.URLError, OSError) as error:
+        raise _http_failure("Adresse %s" % shown, error) from None
+    size = response.headers.get("Content-Length")
+    return Source(response, shown, int(size) if size and size.isdigit() else None, response.close)
+
+
+# ---------------------------------------------------------------------------
 # Lecture JSON en flux : les éléments d'un tableau, un par un
 
 
@@ -636,60 +795,58 @@ class JsonStream:
                 raise Failure("JSON illisible : « , » ou « ] » attendu après une ligne%s." % ("" if sep else " (fichier tronqué)"))
 
 
-def first_char(path, encoding):
-    with open(path, "r", encoding=encoding) as handle:
-        while True:
-            char = handle.read(1)
-            if char == "" or not char.isspace():
-                return char
+def first_char(src):
+    for char in src.head_text("utf-8-sig"):
+        if not char.isspace():
+            return char
+    return ""
 
 
-def read_json(path, fmt, root_text):
+def read_json(src, fmt, root_text):
     if root_text is not None:
         try:
             root = parse_path(root_text)
         except ValueError as error:
             raise Failure("Le paramètre « root » : %s." % error) from None
         label = root_text.strip()
-    elif fmt == "geojson" and first_char(path, "utf-8-sig") != "[":
+    elif fmt == "geojson" and first_char(src) != "[":
         root, label = ["features"], "features"
     else:
         root, label = [], ""
-    with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-        stream = JsonStream(handle)
-        stream.seek_array(root, label)
-        yield from enumerate(stream.elements(), 1)
+    handle = src.text("utf-8-sig")
+    stream = JsonStream(handle)
+    stream.seek_array(root, label)
+    yield from enumerate(stream.elements(), 1)
 
 
-def read_jsonl(path, problems):
-    with open(path, "r", encoding="utf-8-sig", newline=None) as handle:
-        decoder = json.JSONDecoder(parse_constant=lambda _name: None)
-        seen = 0
-        good = 0
-        for number, line in enumerate(handle, 1):
-            text = line.strip()
-            if not text:
-                continue
-            seen += 1
-            try:
-                value = decoder.decode(text)
-            except ValueError as error:
-                problems.add(number, None, text, "ligne JSON illisible (%s), ignorée" % error.msg)
-                if good == 0 and seen >= 1000:
-                    raise Failure("Fichier JSONL illisible : aucune des 1000 premières lignes n'est du JSON.") from None
-                continue
-            good += 1
-            yield number, value
-        if seen and not good:
-            raise Failure("Fichier JSONL illisible : aucune ligne n'est du JSON.")
+def read_jsonl(src, problems):
+    handle = src.text("utf-8-sig", newline=None)
+    decoder = json.JSONDecoder(parse_constant=lambda _name: None)
+    seen = 0
+    good = 0
+    for number, line in enumerate(handle, 1):
+        text = line.strip()
+        if not text:
+            continue
+        seen += 1
+        try:
+            value = decoder.decode(text)
+        except ValueError as error:
+            problems.add(number, None, text, "ligne JSON illisible (%s), ignorée" % error.msg)
+            if good == 0 and seen >= 1000:
+                raise Failure("Fichier JSONL illisible : aucune des 1000 premières lignes n'est du JSON.") from None
+            continue
+        good += 1
+        yield number, value
+    if seen and not good:
+        raise Failure("Fichier JSONL illisible : aucune ligne n'est du JSON.")
 
 
-def sniff_delimiter(path, encoding):
+def sniff_delimiter(src, encoding):
     """Le séparateur qui découpe les premières lignes en un même nombre de champs (au moins 2) ; « , » sinon."""
-    with open(path, "r", encoding=encoding, newline="") as handle:
-        sample = handle.read(1 << 16)
+    sample = src.head_text(encoding)
     lines = sample.splitlines()
-    if len(sample) == 1 << 16 and len(lines) > 1:
+    if len(src.head) == HEAD_BYTES and len(lines) > 1:
         lines = lines[:-1]  # dernière ligne peut-être coupée
     lines = [line for line in lines[:50] if line.strip()]
     best, best_fields = ",", 1
@@ -705,55 +862,55 @@ def sniff_delimiter(path, encoding):
     return best
 
 
-def read_csv(path, options, columns):
+def read_csv(src, options, columns):
     encoding = options["encoding"]
     if encoding.lower().replace("_", "-") in ("utf-8", "utf8"):
         encoding = "utf-8-sig"  # BOM éventuel retiré
     delimiter = options["delimiter"]
     if delimiter is None:
-        delimiter = sniff_delimiter(path, encoding)
+        delimiter = sniff_delimiter(src, encoding)
         if delimiter != ",":
             info("séparateur CSV détecté : %s" % ("tabulation" if delimiter == "\t" else "« %s »" % delimiter))
     csv.field_size_limit(CSV_FIELD_LIMIT)
-    with open(path, "r", encoding=encoding, newline="") as handle:
-        reader = csv.reader(handle, delimiter=delimiter, quotechar=options["quote"], strict=False)
-        if options["header"]:
-            header = None
-            for record in reader:
-                if record:
-                    header = record
-                    break
-            if header is None:
-                return
-            names = {}
-            for index, name in enumerate(header):
-                names.setdefault(name, index)
-                names.setdefault(name.strip(), index)
-            for column in columns:
-                source = column.source
-                if isinstance(source, int):
-                    column.csv_index = source
-                elif source in names:
-                    column.csv_index = names[source]
-                elif source.strip() in names:
-                    column.csv_index = names[source.strip()]
-                elif re.fullmatch(r"\d+", source.strip()):
-                    column.csv_index = int(source.strip())
-                else:
-                    shown = ", ".join("« %s »" % h for h in header[:30])
-                    raise Failure("Colonne CSV introuvable : « %s » (pour « %s »). En-tête : %s." % (source, column.name, shown))
-        else:
-            for column in columns:
-                source = column.source
-                if isinstance(source, int) or re.fullmatch(r"\d+", str(source).strip()):
-                    column.csv_index = int(source)
-                else:
-                    raise Failure("La colonne « %s » : sans en-tête (csv.header false), « from » est un numéro de colonne (0 pour la première)." % column.name)
-        number = 0
+    handle = src.text(encoding)
+    reader = csv.reader(handle, delimiter=delimiter, quotechar=options["quote"], strict=False)
+    if options["header"]:
+        header = None
         for record in reader:
             if record:
-                number += 1
-                yield number, record
+                header = record
+                break
+        if header is None:
+            return
+        names = {}
+        for index, name in enumerate(header):
+            names.setdefault(name, index)
+            names.setdefault(name.strip(), index)
+        for column in columns:
+            source = column.source
+            if isinstance(source, int):
+                column.csv_index = source
+            elif source in names:
+                column.csv_index = names[source]
+            elif source.strip() in names:
+                column.csv_index = names[source.strip()]
+            elif re.fullmatch(r"\d+", source.strip()):
+                column.csv_index = int(source.strip())
+            else:
+                shown = ", ".join("« %s »" % h for h in header[:30])
+                raise Failure("Colonne CSV introuvable : « %s » (pour « %s »). En-tête : %s." % (source, column.name, shown))
+    else:
+        for column in columns:
+            source = column.source
+            if isinstance(source, int) or re.fullmatch(r"\d+", str(source).strip()):
+                column.csv_index = int(source)
+            else:
+                raise Failure("La colonne « %s » : sans en-tête (csv.header false), « from » est un numéro de colonne (0 pour la première)." % column.name)
+    number = 0
+    for record in reader:
+        if record:
+            number += 1
+            yield number, record
 
 
 # ---------------------------------------------------------------------------
@@ -786,6 +943,203 @@ class Problems:
             example["value"] = preview
             example["message"] = message
             self.examples.append(example)
+
+
+# ---------------------------------------------------------------------------
+# Client Postgres minimal (protocole v3) : connexion, requête simple, COPY FROM STDIN.
+# Connexion d'après les variables du credential project-db : PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD,
+# PGSSLMODE. Le mot de passe ne sert qu'à l'authentification et n'apparaît dans aucun message.
+
+
+class PgError(Exception):
+    def __init__(self, fields):
+        self.fields = fields
+        message = fields.get("M", "erreur inconnue")
+        for key, label in (("D", "détail"), ("H", "conseil")):
+            if fields.get(key):
+                message += " (%s : %s)" % (label, fields[key])
+        super().__init__(message)
+
+
+class Pg:
+    def __init__(self, timeout=30):
+        host = os.environ.get("PGHOST") or ""
+        if not host:
+            raise Failure("Identifiant PostgreSQL manquant pour « load » : l'étape doit nommer le credential project-db.")
+        port = int(os.environ.get("PGPORT") or 5432)
+        self.user = os.environ.get("PGUSER") or ""
+        self.password = os.environ.get("PGPASSWORD") or ""
+        database = os.environ.get("PGDATABASE") or self.user
+        sslmode = (os.environ.get("PGSSLMODE") or "prefer").lower()
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError as error:
+            raise Failure("Base du projet injoignable (%s:%d) : %s." % (host, port, error)) from None
+        if sslmode != "disable":
+            sock.sendall(struct.pack("!ii", 8, 80877103))
+            answer = sock.recv(1)
+            if answer == b"S":
+                context = ssl.create_default_context()
+                if sslmode in ("require", "prefer", "allow", "verify-ca"):
+                    context.check_hostname = False
+                if sslmode in ("require", "prefer", "allow"):
+                    context.verify_mode = ssl.CERT_NONE
+                sock = context.wrap_socket(sock, server_hostname=host)
+            elif sslmode in ("require", "verify-ca", "verify-full"):
+                raise Failure("La base du projet refuse TLS (PGSSLMODE=%s)." % sslmode)
+        sock.settimeout(None)
+        self.sock = sock
+        self.buffer = bytearray()
+        params = {"user": self.user, "database": database, "application_name": os.environ.get("PGAPPNAME") or "poad-source-read", "client_encoding": "UTF8"}
+        body = struct.pack("!i", 196608) + b"".join(k.encode() + b"\0" + v.encode() + b"\0" for k, v in params.items()) + b"\0"
+        sock.sendall(struct.pack("!i", len(body) + 4) + body)
+        self._authenticate()
+
+    # --- messages
+    def _recv(self, size):
+        while len(self.buffer) < size:
+            chunk = self.sock.recv(max(65536, size - len(self.buffer)))
+            if not chunk:
+                raise Failure("La base du projet a fermé la connexion.")
+            self.buffer += chunk
+        data = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        return data
+
+    def message(self):
+        kind, length = struct.unpack("!ci", self._recv(5))
+        return kind, self._recv(length - 4)
+
+    def send(self, kind, body=b""):
+        self.sock.sendall(kind + struct.pack("!i", len(body) + 4) + body)
+
+    @staticmethod
+    def _fields(body):
+        fields = {}
+        for part in body.split(b"\0"):
+            if part:
+                fields[chr(part[0])] = part[1:].decode("utf-8", "replace")
+        return fields
+
+    # --- authentification
+    def _authenticate(self):
+        nonce = server_signature = client_first = None
+        while True:
+            kind, body = self.message()
+            if kind == b"E":
+                raise Failure("Connexion à la base refusée : %s." % self._fields(body).get("M", "erreur inconnue"))
+            if kind == b"Z":
+                return
+            if kind != b"R":
+                continue  # S (paramètres), K (clé d'annulation), N (avis)
+            code = struct.unpack("!i", body[:4])[0]
+            if code == 0:
+                continue
+            if code == 3:
+                self.send(b"p", self.password.encode() + b"\0")
+            elif code == 5:
+                inner = hashlib.md5((self.password + self.user).encode()).hexdigest()
+                self.send(b"p", b"md5" + hashlib.md5(inner.encode() + body[4:8]).hexdigest().encode() + b"\0")
+            elif code == 10:
+                mechanisms = [m.decode() for m in body[4:].split(b"\0") if m]
+                if "SCRAM-SHA-256" not in mechanisms:
+                    raise Failure("Authentification de la base non prise en charge : %s." % ", ".join(mechanisms))
+                nonce = base64.b64encode(os.urandom(18)).decode()
+                client_first = "n=,r=" + nonce
+                first = ("n,," + client_first).encode()
+                self.send(b"p", b"SCRAM-SHA-256\0" + struct.pack("!i", len(first)) + first)
+            elif code == 11:
+                server_first = body[4:].decode()
+                parts = dict(item.split("=", 1) for item in server_first.split(","))
+                if not parts.get("r", "").startswith(nonce):
+                    raise Failure("Authentification de la base : réponse SCRAM invalide.")
+                salted = hashlib.pbkdf2_hmac("sha256", self.password.encode(), base64.b64decode(parts["s"]), int(parts["i"]))
+                client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+                stored_key = hashlib.sha256(client_key).digest()
+                without_proof = "c=biws,r=" + parts["r"]
+                auth_message = (client_first + "," + server_first + "," + without_proof).encode()
+                signature = hmac.new(stored_key, auth_message, hashlib.sha256).digest()
+                proof = bytes(a ^ b for a, b in zip(client_key, signature))
+                server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+                server_signature = base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest()).decode()
+                self.send(b"p", (without_proof + ",p=" + base64.b64encode(proof).decode()).encode())
+            elif code == 12:
+                final = dict(item.split("=", 1) for item in body[4:].decode().split(","))
+                if final.get("v") != server_signature:
+                    raise Failure("Authentification de la base : signature du serveur invalide.")
+            else:
+                raise Failure("Authentification de la base non prise en charge (code %d)." % code)
+
+    # --- requêtes
+    def _until_ready(self):
+        error = None
+        while True:
+            kind, body = self.message()
+            if kind == b"E" and error is None:
+                error = PgError(self._fields(body))
+            elif kind == b"Z":
+                if error:
+                    raise error
+                return
+            elif kind == b"G":
+                # COPY inattendu : terminé sans données
+                self.send(b"f", b"COPY inattendu\0")
+
+    def execute(self, query):
+        self.send(b"Q", query.encode() + b"\0")
+        self._until_ready()
+
+    def copy_in(self, query, chunks):
+        """COPY … FROM STDIN : `chunks` rend des octets ; une erreur de la base arrête l'envoi tôt."""
+        self.send(b"Q", query.encode() + b"\0")
+        while True:
+            kind, body = self.message()
+            if kind == b"G":
+                break
+            if kind == b"E":
+                error = PgError(self._fields(body))
+                self._until_ready_after_error()
+                raise error
+        try:
+            for chunk in chunks:
+                self.send(b"d", chunk)
+                # La base a-t-elle déjà répondu (erreur sur une ligne) ? Sans attendre.
+                if select.select([self.sock], [], [], 0)[0] or self.buffer:
+                    kind, body = self.message()
+                    if kind == b"E":
+                        error = PgError(self._fields(body))
+                        self._until_ready_after_error()
+                        raise error
+        except PgError:
+            raise
+        except BaseException as error:
+            # Échec de la lecture de la source : le COPY est annulé, la transaction aussi
+            message = str(error) or type(error).__name__
+            self.send(b"f", message.encode("utf-8", "replace")[:1000] + b"\0")
+            try:
+                self._until_ready()
+            except PgError:
+                pass
+            raise
+        self.send(b"c")
+        self._until_ready()
+
+    def _until_ready_after_error(self):
+        while True:
+            kind, _body = self.message()
+            if kind == b"Z":
+                return
+
+    def close(self):
+        try:
+            self.send(b"X")
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def literal(text):
+    return "'" + text.replace("'", "''") + "'"
 
 
 # ---------------------------------------------------------------------------
@@ -836,6 +1190,28 @@ def mib(size):
     return "%.1f Mio" % (size / 1048576)
 
 
+_NUL_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
+
+
+def serialize(number, row, problems):
+    """La ligne en JSON (une ligne de texte : les caractères de contrôle sont échappés par json)."""
+    try:
+        line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        # Une valeur gardée telle quelle (json) contient un nombre infini
+        for name, value in row.items():
+            try:
+                json.dumps(value, allow_nan=False)
+            except ValueError:
+                row[name] = None
+                problems.add(number, name, "…", "nombre non fini dans la valeur")
+        line = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+    if "\\u0000" in line:
+        # jsonb refuse le caractère nul : retiré
+        line = _NUL_RE.sub(r"\1", line)
+    return line
+
+
 def run():
     started = time.monotonic()
     fmt = (env("SOURCE_FORMAT") or "").strip().lower()
@@ -849,69 +1225,115 @@ def run():
     options = parse_csv_options(env("SOURCE_CSV")) if fmt == "csv" else None
     if env("SOURCE_CSV") is not None and fmt != "csv":
         log("« csv » ignoré pour le format %s" % fmt)
-    path = input_path(env("SOURCE_INPUT"))
-    info("lecture de %s (%s, %s), %d colonne(s)" % (os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in")), fmt, mib(os.path.getsize(path)), len(columns)))
+    load = env("SOURCE_LOAD")
+    if load is not None:
+        load = load.strip()
+        if not RUN_ID_RE.match(load):
+            raise Failure("Le paramètre « load » est l'identifiant de l'exécution ({{ execution.id }}).")
+    # La base d'abord : un credential absent ou refusé se dit avant de lire la source
+    pg = Pg() if load is not None else None
 
-    problems = Problems()
-    if fmt == "csv":
-        source = read_csv(path, options, columns)
-    elif fmt == "jsonl":
-        source = read_jsonl(path, problems)
-    else:
-        source = read_json(path, fmt, root_text)
+    src = open_source()
+    try:
+        size = " (%s%s)" % (mib(src.size), ", gzip" if src.compressed else "") if src.size is not None else (" (gzip)" if src.compressed else "")
+        info("lecture de %s%s, format %s, %d colonne(s)%s" % (src.label, size, fmt, len(columns), ", chargement en base" if pg else ""))
+        problems = Problems()
+        if fmt == "csv":
+            rows = read_csv(src, options, columns)
+        elif fmt == "jsonl":
+            rows = read_jsonl(src, problems)
+        else:
+            rows = read_json(src, fmt, root_text)
+        counter = {"rows": 0, "bytes": 0}
 
+        def lines():
+            for number, row in convert_rows(rows, columns, fmt, problems):
+                yield serialize(number, row, problems)
+                counter["rows"] += 1
+                if counter["rows"] % PROGRESS_EVERY == 0:
+                    info("%d lignes lues (%.1f s)" % (counter["rows"], time.monotonic() - started))
+
+        def chunks():
+            parts = []
+            size = 0
+            for line in lines():
+                data = line.encode("utf-8", "replace") + b"\n"
+                parts.append(data)
+                size += len(data)
+                if size >= COPY_CHUNK:
+                    counter["bytes"] += size
+                    yield b"".join(parts)
+                    parts, size = [], 0
+            if parts:
+                counter["bytes"] += size
+                yield b"".join(parts)
+
+        try:
+            if pg:
+                result = load_rows(pg, load, chunks())
+            else:
+                result = write_rows(lines(), counter)
+        except UnicodeDecodeError as error:
+            hint = " : précisez csv.encoding (par exemple windows-1252)" if fmt == "csv" else " : un fichier JSON doit être en UTF-8"
+            raise Failure("Le fichier n'est pas encodé en %s (octet illisible à la position %d)%s." % (options["encoding"] if fmt == "csv" else "UTF-8", error.start, hint)) from None
+        except csv.Error as error:
+            raise Failure("CSV illisible : %s." % error) from None
+        except (gzip.BadGzipFile, EOFError, _zlib.error) as error:
+            raise Failure("Fichier gzip illisible : %s." % error) from None
+        except (urllib.error.URLError, socket.timeout, ConnectionError) as error:
+            raise Failure("Lecture de la source interrompue : %s." % getattr(error, "reason", error)) from None
+    finally:
+        src.close()
+        if pg:
+            pg.close()
+
+    peak = max_rss_bytes()
+    where = "chargée(s) dans _poad.source_rows" if pg else "écrite(s) dans %s" % OUTPUT_NAME
+    info("%d ligne(s) %s (%s) en %.1f s%s" % (counter["rows"], where, mib(counter["bytes"]), time.monotonic() - started, ", mémoire max %s" % mib(peak) if peak else ""))
+    if problems.count:
+        detail = ", ".join("%s : %d" % (name, n) for name, n in sorted(problems.by_column.items()))
+        log("%d problème(s) de conversion (%s)" % (problems.count, detail))
+    return dict(result, rows=counter["rows"], problems={"count": problems.count, "examples": problems.examples})
+
+
+def load_rows(pg, run_id, chunks):
+    """Les lignes dans _poad.source_rows, d'un seul coup : la transaction échoue entière ou passe entière."""
+    try:
+        pg.execute("BEGIN")
+        pg.execute("SET LOCAL poad.source_run = %s" % literal(run_id))
+        # Une tentative précédente de la même exécution a pu laisser ses lignes
+        pg.execute("DELETE FROM _poad.source_rows WHERE run_id = %s" % literal(run_id))
+        pg.copy_in("COPY _poad.source_rows (doc) FROM STDIN WITH (FORMAT csv, QUOTE e'\\x01', DELIMITER e'\\x02')", chunks)
+        pg.execute("COMMIT")
+    except PgError as error:
+        raise Failure("Chargement des lignes refusé par la base : %s." % error) from None
+    return {"loaded": True}
+
+
+def write_rows(lines, counter):
     out_dir = os.environ.get("POAD_FILES_OUT")
     deposit = not (out_dir and os.path.isdir(out_dir))
     if deposit:
         out_dir = os.environ.get("POAD_WORKDIR") or "/tmp"
     out_path = os.path.join(out_dir, OUTPUT_NAME)
-
-    count = 0
     try:
         with open(out_path, "w", encoding="utf-8", newline="\n", buffering=1 << 20) as out:
-            for number, row in convert_rows(source, columns, fmt, problems):
-                try:
-                    line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-                except ValueError:
-                    # Une valeur gardée telle quelle (json) contient un nombre infini
-                    for name, value in row.items():
-                        try:
-                            json.dumps(value, allow_nan=False)
-                        except ValueError:
-                            row[name] = None
-                            problems.add(number, name, "…", "nombre non fini dans la valeur")
-                    line = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+            for line in lines:
                 out.write(line)
                 out.write("\n")
-                count += 1
-                if count % PROGRESS_EVERY == 0:
-                    info("%d lignes lues (%.1f s)" % (count, time.monotonic() - started))
-    except UnicodeDecodeError as error:
-        _remove(out_path)
-        hint = " : précisez csv.encoding (par exemple windows-1252)" if fmt == "csv" else " : un fichier JSON doit être en UTF-8"
-        raise Failure("Le fichier n'est pas encodé en %s (octet illisible à la position %d)%s." % (options["encoding"] if fmt == "csv" else "UTF-8", error.start, hint)) from None
-    except csv.Error as error:
-        _remove(out_path)
-        raise Failure("CSV illisible : %s." % error) from None
-    except Failure:
+    except BaseException:
         _remove(out_path)
         raise
-
     size = os.path.getsize(out_path)
+    counter["bytes"] = size
     if deposit:
         try:
             send_file(out_path, OUTPUT_NAME)
         except SendError as error:
             raise Failure("Le fichier %s n'a pas pu être déposé : %s." % (OUTPUT_NAME, error)) from None
     if size > LARGE_OUTPUT_BYTES:
-        log("attention : %s fait %s, au-delà de la taille par défaut d'un fichier d'étape (50 Mo)" % (OUTPUT_NAME, mib(size)))
-
-    peak = max_rss_bytes()
-    info("%d ligne(s) écrite(s) dans %s (%s) en %.1f s%s" % (count, OUTPUT_NAME, mib(size), time.monotonic() - started, ", mémoire max %s" % mib(peak) if peak else ""))
-    if problems.count:
-        detail = ", ".join("%s : %d" % (name, n) for name, n in sorted(problems.by_column.items()))
-        log("%d problème(s) de conversion (%s)" % (problems.count, detail))
-    return {"rows": count, "file": OUTPUT_NAME, "problems": {"count": problems.count, "examples": problems.examples}}
+        log("attention : %s fait %s, au-delà de la taille par défaut d'un fichier d'étape (50 Mo) : chargez plutôt en base (load)" % (OUTPUT_NAME, mib(size)))
+    return {"file": OUTPUT_NAME}
 
 
 def _remove(path):
