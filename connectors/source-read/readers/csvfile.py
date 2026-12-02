@@ -36,7 +36,7 @@ def sniff_delimiter(src, encoding):
 # Position d'une colonne CSV : « #1 » pour la première. Sert quand l'en-tête est vide ou en double (fichier exporté
 # par pandas avec son index : première colonne sans nom ; deux colonnes « Prime Video »).
 _POSITION_RE = re.compile(r"#([1-9][0-9]*)")
-# Ce qu'écrivait l'assistant de la console avant meta 1.42.1 pour une colonne d'en-tête vide (« colonne_1 ») : relu
+# Ce qu'écrivait l'assistant de la console avant meta 1.43.0 pour une colonne d'en-tête vide (« colonne_1 ») : relu
 # comme sa position, seulement si l'en-tête à cette position est vide et qu'aucune colonne ne porte ce nom.
 _LEGACY_EMPTY_RE = re.compile(r"colonne_([1-9][0-9]*)")
 

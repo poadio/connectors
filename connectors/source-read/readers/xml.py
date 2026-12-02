@@ -9,6 +9,11 @@
 #
 # Une ligne : attributs « @nom », enfants par nom (« dc:creator » avec le préfixe du document), plusieurs enfants
 # du même nom en liste, texte seul → la valeur, texte et attributs → « #text ». DOCTYPE et entités refusés.
+# RSS 2.0 (racine <rss>) : pubDate et lastBuildDate (dates RFC 822, « Wed, 02 Dec 2026 10:30:00 +0100 ») rendues
+# en date-heure ISO 8601 UTC (« 2026-12-02T09:30:00Z »), comme les heures d'un agenda ; illisible : laissée telle quelle.
+
+import datetime
+import email.utils
 
 from .base import Failure, option_keys
 from .xmlpull import Path, XmlPull, local, records, uri
@@ -16,6 +21,7 @@ from .xmlpull import Path, XmlPull, local, records, uri
 OPTIONS = ("records", "namespaces")
 ATOM = "http://www.w3.org/2005/Atom"
 RSS1 = "http://purl.org/rss/1.0/"
+RSS_DATES = ("pubDate", "lastBuildDate")
 DETECT_EVENTS = 50000  # événements examinés pour deviner le chemin des enregistrements (échantillon : quelques Mio)
 
 
@@ -34,6 +40,31 @@ def parse_options(raw):
             raise Failure("xml.namespaces : { préfixe: \"uri\" }.")
         out["namespaces"] = namespaces
     return out
+
+
+def rfc822_to_iso(text):
+    """Date RFC 822 d'un flux RSS → date-heure ISO 8601 en UTC ; None si elle ne se lit pas (jamais d'exception)."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 100:
+        return None
+    try:
+        moment = email.utils.parsedate_to_datetime(text.strip())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if moment is None:
+        return None
+    if moment.tzinfo is None:  # « -0000 » : heure UTC sans fuseau connu
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return moment.astimezone(datetime.timezone.utc).replace(tzinfo=None).isoformat() + "Z"
+
+
+def rss_dates(record):
+    """Remplace, dans un item RSS, les dates RFC 822 lisibles par leur forme ISO."""
+    if isinstance(record, dict):
+        for key in RSS_DATES:
+            iso = rfc822_to_iso(record.get(key))
+            if iso is not None:
+                record[key] = iso
+    return record
 
 
 def default_records(root_name):
@@ -129,6 +160,8 @@ def read(src, options, ctx):
     number = 0
     for record, _name, _context in records(pull, [path], ctx):
         number += 1
+        if local(pull.root or "") == "rss":
+            record = rss_dates(record)
         yield number, record
     if number == 0:
         ctx.warn("aucun élément « %s » dans le document" % records_)
