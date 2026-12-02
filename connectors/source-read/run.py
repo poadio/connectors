@@ -43,6 +43,8 @@ import datetime
 import gzip
 import hashlib
 import hmac
+import http.client
+import ipaddress
 import io
 import json
 import math
@@ -55,6 +57,7 @@ import struct
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib as _zlib
 
@@ -617,6 +620,174 @@ def _http_failure(what, error):
     return Failure("%s injoignable : %s." % (what, getattr(error, "reason", error)))
 
 
+
+# ---------------------------------------------------------------------------
+# Garde de l'adresse d'une source (mêmes règles que meta : services/meta/src/source-sample.ts)
+#
+# Une source se lit sur internet : réseau privé, lien local, boucle locale, l'engine et le cluster ne sont jamais
+# lus, même si la déclaration le demande. Le nom est résolu ICI, chaque adresse jugée, puis la connexion part vers
+# une adresse VÉRIFIÉE (pas de seconde résolution : pas de « rebinding » DNS) ; en https, le certificat est vérifié
+# sur le nom d'origine (SNI et Host aussi). Chaque redirection repasse par la garde.
+
+MAX_REDIRECTS = 5
+INTERNAL_NAMES = ("localhost", "host.docker.internal", "gateway.docker.internal", "kubernetes", "kubernetes.default", "metadata.google.internal", "metadata")
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+NAT64_ANY = ipaddress.ip_network("64:ff9b::/32")
+
+
+def _internal_v4(a):
+    x, y = a.packed[0], a.packed[1]
+    return (
+        x == 0 or x == 10 or x == 127 or (x == 100 and 64 <= y <= 127) or (x == 169 and y == 254) or (x == 172 and 16 <= y <= 31)
+        or (x == 192 and y == 168) or (x == 192 and y == 0) or (x == 198 and y in (18, 19)) or x >= 224
+    )
+
+
+def is_internal_ip(text):
+    """Adresse interne (refusée) ? Une adresse illisible l'est aussi."""
+    raw = str(text).strip().strip("[]").split("%", 1)[0]
+    try:
+        a = ipaddress.ip_address(raw)
+    except ValueError:
+        return True
+    if a.version == 6:
+        if a.ipv4_mapped is not None:  # ::ffff:a.b.c.d
+            return _internal_v4(a.ipv4_mapped)
+        if a in NAT64:  # DNS64 d'un réseau en IPv6 seul : l'IPv4 des 32 derniers bits est jugée
+            return _internal_v4(ipaddress.IPv4Address(a.packed[12:]))
+        if a in NAT64_ANY:  # 64:ff9b:1::/48 (traduction locale) et le reste du préfixe : refusés
+            return True
+        if int(a) >> 32 == 0:  # ::a.b.c.d (compatible IPv4) et ::, ::1
+            return int(a) <= 1 or _internal_v4(ipaddress.IPv4Address(int(a) & 0xFFFFFFFF))
+        first = int(a) >> 112
+        return (first & 0xFE00) == 0xFC00 or (first & 0xFFC0) == 0xFE80 or (first & 0xFF00) == 0xFF00
+    return _internal_v4(a)
+
+
+def _engine_hosts():
+    out = []
+    for name in ("POAD_STEP_URL",):
+        try:
+            host = urllib.parse.urlsplit(os.environ.get(name, "")).hostname
+            if host:
+                out.append(host.lower())
+        except ValueError:
+            pass
+    return out
+
+
+def is_internal_host(host):
+    h = host.lower().strip("[]").rstrip(".")
+    try:
+        ipaddress.ip_address(h.split("%", 1)[0])
+        return is_internal_ip(h)
+    except ValueError:
+        pass
+    if h in INTERNAL_NAMES or h in _engine_hosts():
+        return True
+    if h.endswith((".localhost", ".local", ".internal", ".svc")) or ".svc.cluster.local" in h:
+        return True
+    return "." not in h  # nom sans point : un service du réseau (engine, db, meta…), jamais public
+
+
+def _guard_allows_internal():
+    # Essais du connecteur seulement (serveur local) : jamais posé par poad, ni réglable depuis une déclaration
+    return os.environ.get("POAD_SOURCE_READ_TEST_ALLOW_INTERNAL") == "1"
+
+
+def resolve_public(host, port):
+    """Adresses du nom, toutes publiques ; sinon Failure. Rend la première adresse à joindre."""
+    refused = Failure("Adresse interne refusée (%s) : une source se lit sur internet — réseau privé, lien local, localhost et l'engine lui-même ne sont jamais lus." % host)
+    if _guard_allows_internal():
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
+    if is_internal_host(host):
+        raise refused
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise Failure("Nom inconnu : %s." % host) from None
+    addrs = [i[4][0] for i in infos]
+    if not addrs or any(is_internal_ip(a) for a in addrs):
+        raise refused
+    return addrs[0]
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    def __init__(self, host, port, ip, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._ip = ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, port, ip, timeout):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._ip = ip
+
+    def connect(self):
+        raw = socket.create_connection((self._ip, self.port), self.timeout)
+        # SNI et vérification du certificat sur le nom d'origine, connexion vers l'adresse vérifiée
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+class _Response:
+    """Réponse lue en flux (read, headers, close) : ce qu'attend Source."""
+
+    def __init__(self, conn, resp):
+        self._conn = conn
+        self._resp = resp
+        self.headers = resp.headers
+        self.status = resp.status
+
+    def read(self, n=-1):
+        return self._resp.read(n) if n is not None and n >= 0 else self._resp.read()
+
+    def read1(self, n=-1):
+        return self._resp.read1(n) if n is not None and n >= 0 else self._resp.read1()
+
+    def readinto(self, b):
+        return self._resp.readinto(b)
+
+    def close(self):
+        try:
+            self._resp.close()
+        finally:
+            self._conn.close()
+
+
+def open_public_url(url, headers, timeout):
+    """GET d'une adresse publique, redirections suivies (garde à chaque saut) ; HTTPError au-delà de 399."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        parts = urllib.parse.urlsplit(current)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise Failure("Adresse illisible ou non http(s) : « %s »." % re.sub(r"\?.*$", "", current))
+        if parts.username or parts.password:
+            raise Failure("Pas d'identifiant dans l'adresse : utilisez un credential.")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        ip = resolve_public(parts.hostname, port)
+        cls = _PinnedHTTPS if parts.scheme == "https" else _PinnedHTTP
+        conn = cls(parts.hostname, port, ip, timeout)
+        path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        if resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+            location = resp.headers.get("Location")
+            resp.close()
+            conn.close()
+            current = urllib.parse.urljoin(current, location)
+            continue
+        if resp.status >= 400:
+            code = resp.status
+            resp.close()
+            conn.close()
+            raise urllib.error.HTTPError(re.sub(r"\?.*$", "", current), code, "HTTP %d" % code, resp.headers, None)
+        return _Response(conn, resp)
+    raise Failure("Trop de redirections (%d au plus)." % MAX_REDIRECTS)
+
+
 def open_source():
     given = [name for name in ("SOURCE_INPUT", "SOURCE_OBJECT", "SOURCE_URL") if env(name) is not None]
     if not given:
@@ -651,10 +822,10 @@ def open_source():
         headers.update({k: str(v) for k, v in raw.items()})
     shown = re.sub(r"\?.*$", "", url)  # sans les paramètres : jamais dans le journal
     try:
-        response = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=READ_TIMEOUT)
+        response = open_public_url(url, headers, READ_TIMEOUT)
     except ValueError:
         raise Failure("Adresse illisible : « %s »." % shown) from None
-    except (urllib.error.URLError, OSError) as error:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         raise _http_failure("Adresse %s" % shown, error) from None
     size = response.headers.get("Content-Length")
     return Source(response, shown, int(size) if size and size.isdigit() else None, response.close)

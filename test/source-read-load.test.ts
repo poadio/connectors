@@ -52,6 +52,9 @@ async function source(params: Record<string, unknown>, extraEnv: Record<string, 
     POAD_STEP_TOKEN: "jeton-etape",
     POAD_FILES_OUT: scratch,
     POAD_WORKDIR: scratch,
+    // Le faux poad sert les adresses sur 127.0.0.1 : la garde des adresses internes est levée pour ces essais
+    // seulement (source-read-guard.test.ts l'essaie, elle) ; poad ne pose jamais cette variable
+    POAD_SOURCE_READ_TEST_ALLOW_INTERNAL: "1",
     ...extraEnv,
   };
   for (const [key, value] of Object.entries(params)) {
