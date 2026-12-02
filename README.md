@@ -33,6 +33,7 @@ bun run build      # écrit dist/catalog.json
 | `http-request` | internet | `curlimages/curl:8.11.1` | requête HTTP, rend code, en-têtes et corps |
 | `postgres` | database | `postgres:17.2-alpine` | requête SQL, rend les lignes en JSON |
 | `mediainfo` | video | `alpine:3.20.3` | durée, codec et dimensions d'un média (**provisoire**, voir plus bas) |
+| `source-read` | file | `python:3.14.10-alpine3.24` | lit un JSON, GeoJSON, CSV ou JSONL reçu, rend les colonnes déclarées dans `rows.jsonl` |
 | `custom-image` | code | choisie par l'utilisateur | n'importe quelle image Docker |
 
 ## Fiche d'un connecteur
@@ -72,7 +73,7 @@ bun run build      # écrit dist/catalog.json
 | `tags` | non | mots-clés pour la recherche |
 | `kind` | non | `image` (défaut) ou `custom` |
 | `image` | oui | image **épinglée** (voir ci-dessous) ; `null` uniquement avec `kind: "custom"` |
-| `script` | non | fichier du dossier du connecteur, monté en `/poad/run.sh` |
+| `script` | non | fichier du dossier du connecteur, monté en `/poad/run.sh` ; shell, ou Python s'il se termine par `.py` (voir « Ajouter un connecteur ») |
 | `command` | non | commande du conteneur ; par défaut `["sh", "/poad/run.sh"]` s'il y a un script, sinon la commande de l'image. Le point d'entrée de l'image est conservé |
 | `parameters` | oui | champs du formulaire (liste éventuellement vide) |
 | `credential` | non | identifiant utilisé par l'étape |
@@ -220,6 +221,20 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 - Le résultat tient en mémoire : `max_rows` (1000 par défaut) le borne, `truncated` signale la coupe. Les valeurs suivent `json_agg` : un `bigint` ou un `numeric` au-delà de 2^53 perd en précision côté lecteur JSON, les dates sont des chaînes.
 - Le mode `execute` lance le SQL tel quel dans une transaction et ne rend aucune ligne.
 
+**source-read**
+
+Paramètres : `input` (chemin sous `/files/in`, `<étape>/<fichier>`), `format` (`json`, `geojson`, `csv`, `jsonl`), `columns` (`{ "<colonne>": { "from": "<chemin>", "transform": "<nom>" } }`), `root` (JSON, GeoJSON) et `csv` (CSV) facultatifs. Résultat : `{ rows, file: "rows.jsonl", problems: { count, examples } }` ; le fichier est écrit dans `$POAD_FILES_OUT` (ou déposé par `PUT …/files/rows.jsonl` si ce dossier manque).
+
+- Lecture en flux : CSV et JSONL ligne à ligne ; JSON et GeoJSON élément par élément du tableau de lignes (`json.raw_decode` sur un tampon glissant). Mesuré dans l'image, limite mémoire 64 Mio : GeoJSON de 104 Mio (35 000 polygones) en 4 s, 29 Mio de mémoire au plus ; JSON de 5 Mio (35 000 lignes) en 0,3 s. La mémoire suit la plus grosse ligne, pas le fichier : une Feature seule de 15 Mio (700 000 sommets) monte à 196 Mio ; d'où 512 Mio dans la fiche, et une ligne (élément du tableau) de plus de 32 Mio refusée.
+- `from` : chemin à points et crochets (`a.b`, `coordinates[0]`, `tags[-1]`, `["clé.avec.point"]`) ; absent, c'est le nom de la colonne. GeoJSON : une ligne par Feature ; `geometry` est la géométrie, `properties.x` une propriété, `x` un raccourci de `properties.x` (pour `id`, `type`, `bbox` : la propriété si elle existe, sinon le membre de la Feature). CSV : nom de la colonne d'en-tête (exact, puis sans espaces autour) ou numéro (0 = première) ; une colonne d'en-tête absente fait échouer l'étape.
+- `root` : chemin du tableau de lignes. Par défaut, la racine si c'est un tableau, sinon `features` en GeoJSON ; un JSON dont la racine est un objet demande `root`. La suite du document après le tableau n'est pas lue.
+- `csv` : `delimiter` (un caractère ; `"\t"` ou `"tab"` pour la tabulation), `header` (défaut `true`), `encoding` (défaut `utf-8`, BOM retiré ; `windows-1252`, `latin-1`…), `quote`. Sans `delimiter` : celui de `,` `;` tabulation `|` qui découpe les 50 premières lignes en un même nombre de champs, `,` sinon. Un champ vide vaut `null`.
+- `transform` : `text`, `trim` (vide → `null`), `number` (virgule décimale et espaces de milliers acceptés), `integer` (refuse `12.5`), `boolean` (`true/false`, `oui/non`, `vrai/faux`, `yes/no`, `1/0`…), `date` (`AAAA-MM-JJ`, `JJ/MM/AAAA`, `AAAA/MM/JJ`, date-heure ISO ; rendue en ISO, une heure avec fuseau passe en UTC `…Z`), `geojson` (géométrie, ou texte GeoJSON, rendue en texte GeoJSON pour `ST_GeomFromGeoJSON` ; une Feature donne sa géométrie), `json` (valeur telle quelle). Sans `transform` : la valeur telle quelle.
+- Valeur absente → `null`. Valeur non convertible → `null` et un problème compté ; l'étape n'échoue pas. 20 exemples au plus (`{ row, column, value, message }`, valeur tronquée à 80 caractères). En JSONL, une ligne illisible est ignorée et comptée.
+- Échecs : fichier absent (les fichiers reçus sont listés), chemin hors de `/files/in`, format inconnu, aucune colonne, transformation inconnue, JSON illisible ou tronqué, `root` introuvable ou qui n'est pas un tableau, fichier mal encodé.
+- Le journal ne cite aucune valeur lue : nombre de lignes, durée, mémoire, problèmes par colonne.
+- Taille : `rows.jsonl` a à peu près la taille des colonnes gardées ; au-delà de 50 Mo (taille par défaut d'un fichier d'étape), un avertissement est écrit au journal et le dépôt peut être refusé.
+
 **mediainfo** — provisoire
 
 Aucune image publique épinglée et crédible ne contient `mediainfo` en ligne de commande. La fiche part donc de `alpine:3.20.3` et installe l'outil au démarrage (`apk add --no-cache mediainfo`). Conséquences : l'étape a besoin du réseau, tourne en root, démarre plus lentement, et la version de mediainfo n'est pas épinglée (celle du dépôt Alpine 3.20). À remplacer par une image dédiée, construite et épinglée, dès qu'elle existe.
@@ -236,6 +251,8 @@ Aucune image publique épinglée et crédible ne contient `mediainfo` en ligne d
    - ne jamais construire une commande avec une valeur reçue (`eval`, `sh -c "… $VAR"`) : passer les valeurs en arguments entre guillemets, par un fichier ou par l'entrée standard ;
    - valider ce qui vient de l'utilisateur (schéma d'URL, nombres, noms de fichiers) et échouer avec un message lisible ;
    - ne pas écrire de secret dans le journal.
+
+   Quand le travail ne se fait pas proprement en shell (lire du JSON ou du CSV en flux…), le script peut être en Python : `run.py`, déclaré dans `script`, lancé par `"command": ["python3", "-I", "-u", "/poad/run.sh"]` sur une image Python officielle épinglée. Bibliothèque standard seulement (pas de `pip install`). Le validateur vérifie sa syntaxe avec `python3` au lieu de `sh -n`. L'image n'ayant ni `curl` ni `poad-step.sh` utilisable, le script parle lui-même le contrat d'exécution (`POST …/result`, fichiers dans `$POAD_FILES_OUT`) : voir `connectors/source-read/run.py`.
 6. Lister les clés du résultat dans `outputs`, fixer `resources` et `timeout`.
 7. `bun run validate && bun test`.
 

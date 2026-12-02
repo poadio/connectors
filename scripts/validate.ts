@@ -174,8 +174,19 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** Vérifie la syntaxe d'un script avec `sh -n` ; rend le message d'erreur, ou undefined. */
-function shellSyntaxError(path: string): string | undefined {
+/**
+ * Vérifie la syntaxe d'un script : `sh -n` pour un script shell, `ast.parse`
+ * de python3 pour un script `.py`. Rend le message d'erreur, ou undefined.
+ */
+function scriptSyntaxError(path: string): string | undefined {
+  if (path.endsWith(".py")) {
+    const check = "import ast, sys\nwith open(sys.argv[1], encoding='utf-8') as f: ast.parse(f.read(), sys.argv[1])";
+    const run = spawnSync("python3", ["-I", "-c", check, path], { encoding: "utf8" });
+    if (run.error) return `impossible de lancer python3 : ${run.error.message}`;
+    if (run.status === 0) return undefined;
+    const lines = (run.stderr || run.stdout || "").trim().split("\n");
+    return `script refusé par python3 : ${lines[lines.length - 1] ?? ""}`;
+  }
   const run = spawnSync("sh", ["-n", path], { encoding: "utf8" });
   if (run.error) return `impossible de lancer sh -n : ${run.error.message}`;
   if (run.status === 0) return undefined;
@@ -367,7 +378,7 @@ function checkFiche(
       fail(`script « ${fiche.script} » déclaré mais absent du dossier`);
       return undefined;
     }
-    const message = shellSyntaxError(path);
+    const message = scriptSyntaxError(path);
     if (message) errors.push({ file: `connectors/${folder}/${fiche.script}`, message });
     return readFileSync(path, "utf8");
   }
@@ -476,7 +487,7 @@ export function validateCatalog(dir: string): ValidationResult {
   // Aide shell commune.
   const lib = join(root, "lib", "poad-step.sh");
   if (existsSync(lib)) {
-    const message = shellSyntaxError(lib);
+    const message = scriptSyntaxError(lib);
     if (message) errors.push({ file: "lib/poad-step.sh", message });
   }
 
