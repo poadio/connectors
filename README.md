@@ -221,6 +221,8 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 - Le résultat tient en mémoire : `max_rows` (1000 par défaut) le borne, `truncated` signale la coupe. Les valeurs suivent `json_agg` : un `bigint` ou un `numeric` au-delà de 2^53 perd en précision côté lecteur JSON, les dates sont des chaînes.
 - Le mode `execute` lance le SQL tel quel dans une transaction et ne rend aucune ligne.
 
+**http-request** : `public_only` (1.1.0) refuse une adresse interne avant toute requête et à chaque redirection (mêmes règles que source-read et meta), et se connecte à l'adresse vérifiée (`--resolve`) ; l'en-tête du credential ne suit pas une redirection vers un autre hôte. poad le pose pour l'étape « télécharger » d'une source avec credential.
+
 **source-read**
 
 Paramètres : une origine parmi `input` (chemin sous `/files/in`, `<étape>/<fichier>`), `object` (fichier envoyé, `poad-sources/<chemin>`, lu en flux par `GET $POAD_STEP_URL/object` avec le jeton de l'étape, flows 0.10+) et `url` (adresse http(s) lue en flux, `headers` sans secret), `format` (`json`, `geojson`, `csv`, `jsonl`), `columns` (`{ "<colonne>": { "from": "<chemin>", "transform": "<nom>" } }`), `root` (JSON, GeoJSON) et `csv` (CSV) facultatifs. Résultat : `{ rows, file: "rows.jsonl", problems: { count, examples } }` ; le fichier est écrit dans `$POAD_FILES_OUT` (ou déposé par `PUT …/files/rows.jsonl` si ce dossier manque).

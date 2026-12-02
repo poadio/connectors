@@ -1,6 +1,6 @@
 {
   "id": "http-request",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Requête HTTP",
   "description": "Appelle une adresse HTTP ou HTTPS et rend le code, les en-têtes et le corps de la réponse.",
   "category": "internet",
@@ -49,6 +49,14 @@
       "default": false,
       "env": "HTTP_FOLLOW_REDIRECTS",
       "help": "Cinq redirections au plus. Les en-têtes ajoutés sont renvoyés à l'adresse de redirection, sauf Authorization quand l'hôte change."
+    },
+    {
+      "key": "public_only",
+      "label": "Adresses publiques seulement",
+      "type": "boolean",
+      "default": false,
+      "env": "HTTP_PUBLIC_ONLY",
+      "help": "Refuse une adresse interne (réseau privé, localhost, l'engine…), y compris après une redirection ; la connexion part vers l'adresse vérifiée. Posé par poad pour l'étape « télécharger » d'une source."
     },
     {
       "key": "fail_on_error",
