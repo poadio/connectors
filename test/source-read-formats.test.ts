@@ -239,6 +239,9 @@ describe.skipIf(!PYTHON)("source-read : XML, RSS, Atom", () => {
     expect(s.rows[0]["media:content"]["@url"]).toBe("https://saint-exemple.fr/img/lilas.jpg");
     expect(s.rows[0].description).toBe("<p>La rue sera <b>fermée</b> du 7 au 11 décembre.</p>");
     expect(s.rows[1].title).toBe("Marché de Noël & animations");
+    // pubDate RFC 822 → date-heure ISO 8601 UTC (comme un agenda) : l'échantillon y voit un timestamptz
+    expect(s.rows[0].pubDate).toBe("2026-12-01T08:00:00Z");
+    expect(s.rows[1].pubDate).toBe("2026-12-02T09:30:00Z");
     expect(run.log).toContain("enregistrements « channel/item »");
     const full = await read({ format: "xml", columns: { guid: { from: '["guid"]["#text"]' }, titre: { from: "title" }, auteur: { from: '["dc:creator"]' }, image: { from: '["media:content"]["@url"]' } } }, "actualites.rss");
     expect(full.rows[0]).toEqual({ guid: "actu-1", titre: "Travaux rue des Lilas", auteur: "Service voirie", image: "https://saint-exemple.fr/img/lilas.jpg" });
