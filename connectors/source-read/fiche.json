@@ -1,6 +1,6 @@
 {
   "id": "source-read",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "name": "Lire une source",
   "description": "Lit une source JSON, GeoJSON, CSV, JSONL, ICS (agenda), XLSX, ODS (classeurs), XML (RSS, Atom…), KML, KMZ ou GPX (fichier d'une étape précédente, fichier envoyé ou adresse http(s), gzip reconnu), garde les colonnes déclarées, convertit leurs valeurs, puis dépose les lignes dans rows.jsonl ou les charge en flux dans la base (load). En mode échantillon (sample), rend les premières lignes et leurs champs, sans rien écrire.",
   "category": "file",
