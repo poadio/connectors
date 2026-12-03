@@ -1,8 +1,15 @@
-# Garde des adresses et téléchargement d'une source (mêmes règles que source-read 1.2.0 et meta :
-# services/meta/src/source-sample.ts).
+# Téléchargement d'une source, par le service de sortie de l'engine (poad-egress, docs/egress.md de poad), et garde
+# des adresses sur leur forme.
 #
-# GDAL ne fait JAMAIS de requête réseau lui-même : une source donnée par adresse est d'abord téléchargée ICI, par ce
-# client vérifié, dans le dossier de travail de l'étape, puis GDAL lit le fichier local. Le nom est résolu ici, chaque
+# GDAL ne fait JAMAIS de requête réseau lui-même : une source donnée par adresse est d'abord téléchargée ICI, dans le
+# dossier de travail de l'étape, puis GDAL lit le fichier local. Le téléchargement passe par la sortie que poad donne
+# à l'étape (HTTP_PROXY / HTTPS_PROXY, jeton de l'étape dans l'adresse du proxy ; CONNECT pour https) : c'est elle qui
+# résout le nom, juge chaque adresse, épingle l'IP et journalise l'appel (poad logs egress step=<étape>) ; sur poad.io,
+# une étape n'a pas d'autre accès à internet. Ici ne reste qu'une seconde barrière sur la forme de l'adresse (nom ou
+# adresse interne, projet poad, identifiant), à chaque redirection ; chaque saut repasse par la sortie.
+#
+# Sans sortie (essais du connecteur seulement, POAD_GDAL_TEST_ALLOW_INTERNAL=1) : lecture directe, le nom résolu ici,
+# chaque
 # adresse jugée (réseau privé, boucle locale, lien local, CGNAT, multicast ; IPv6 : ::1, fc00::/7, fe80::/10,
 # ::ffff:a.b.c.d et 64:ff9b::/96 jugés sur leur IPv4, 64:ff9b:1::/48 refusé ; noms sans point, localhost, *.internal,
 # *.svc, l'hôte de l'engine, les projets poad hébergés), puis la connexion part vers l'adresse VÉRIFIÉE (pas de seconde
@@ -147,10 +154,96 @@ def shown_url(url):
         return re.sub(r"[?#].*$", "", url)
 
 
+class _OneHop(urllib.request.HTTPRedirectHandler):
+    """Les redirections ne sont pas suivies par urllib : open_public_url les suit une à une, garde comprise."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _egress_proxies():
+    """HTTP_PROXY / HTTPS_PROXY posés par poad (la sortie), ou None."""
+    proxies = urllib.request.getproxies()
+    if proxies.get("http") and proxies.get("https"):
+        return {"http": proxies["http"], "https": proxies["https"]}
+    return None
+
+
+INTERNAL_REFUSED = "Adresse interne refusée (%s) : une source se lit sur internet — réseau privé, lien local, localhost et l'engine lui-même ne sont jamais lus."
+
+
+def _check_form(host):
+    """Seconde barrière, sans résolution (la sortie résout et juge) : nom ou adresse interne, projet poad."""
+    if _allows_internal():
+        return
+    if is_poad_host(host):
+        raise Failure("Adresse refusée (%s) : un projet poad ne se lit pas par son adresse publique ; passez par une étape http-request et un credential, puis « input »." % host)
+    if is_internal_host(host):
+        raise Failure(INTERNAL_REFUSED % host)
+
+
+def _open_via_egress(current, host, proxies, timeout):
+    """Un saut par la sortie. Rend la réponse (redirection comprise) ; refus de la sortie : Failure."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _OneHop())
+    request = urllib.request.Request(current, headers={"User-Agent": "poad-gdal", "Accept-Encoding": "identity"})
+    try:
+        return opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        code = error.headers.get("X-Poad-Egress-Error") if error.headers else None
+        if code == "egress_internal_address":
+            error.close()
+            raise Failure(INTERNAL_REFUSED % host) from None
+        if code:
+            error.close()
+            raise Failure("Sortie refusée pour %s (%s)." % (shown_url(current), code)) from None
+        return error  # 3xx et 4xx du serveur : une réponse comme une autre
+    except urllib.error.URLError as error:
+        reason = str(getattr(error, "reason", error))
+        if "Tunnel connection failed: 403" in reason:
+            raise Failure(INTERNAL_REFUSED % host) from None
+        if "Tunnel connection failed" in reason:
+            raise Failure("Sortie refusée pour %s (%s)." % (shown_url(current), reason.split("failed:", 1)[-1].strip())) from None
+        raise Failure("Adresse %s injoignable : %s." % (shown_url(current), reason)) from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Failure("Adresse %s injoignable : %s." % (shown_url(current), error)) from None
+
+
+class _Closer:
+    def close(self):
+        pass
+
+
 def open_public_url(url, timeout=READ_TIMEOUT):
-    """GET d'une adresse publique, redirections suivies (garde à chaque saut). Rend (connexion, réponse, adresse finale)."""
+    """GET d'une adresse publique par la sortie, redirections suivies (chaque saut y repasse). Rend (connexion,
+    réponse, adresse finale)."""
     current = url
+    proxies = _egress_proxies()
+    if proxies is None and not _allows_internal():
+        raise Failure("Pas de sortie gardée pour télécharger une adresse (HTTP_PROXY / HTTPS_PROXY absents) : cet engine ne la donne pas à l'étape.")
     for _ in range(MAX_REDIRECTS + 1):
+        if proxies is not None:
+            try:
+                parts = urllib.parse.urlsplit(current)
+            except ValueError:
+                raise Failure("Adresse illisible : « %s »." % shown_url(current)) from None
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise Failure("Adresse illisible ou non http(s) : « %s »." % shown_url(current))
+            if parts.username or parts.password:
+                raise Failure("Pas d'identifiant dans l'adresse : téléchargez avec une étape http-request et un credential, puis « input ».")
+            _check_form(parts.hostname)
+            resp = _open_via_egress(current, parts.hostname, proxies, timeout)
+            status = getattr(resp, "status", None) or resp.getcode()
+            if status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                location = resp.headers.get("Location")
+                resp.close()
+                current = urllib.parse.urljoin(current, location)
+                info("redirection vers %s" % shown_url(current))
+                continue
+            if status >= 400:
+                resp.close()
+                raise Failure("Adresse %s : HTTP %d." % (shown_url(current), status))
+            return _Closer(), resp, current
+        # Sans sortie : essais du connecteur seulement (serveur local)
         try:
             parts = urllib.parse.urlsplit(current)
             port = parts.port or (443 if parts.scheme == "https" else 80)
