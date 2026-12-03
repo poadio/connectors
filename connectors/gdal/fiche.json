@@ -36,8 +36,16 @@
       "label": "Fichier à lire",
       "type": "text",
       "env": "GEO_INPUT",
-      "help": "Fichier d'une étape précédente : <étape>/<fichier> sous /files/in. Une archive ZIP (Shapefile zippé…) est lue en place, un fichier gzip aussi. Une seule source : input, url ou source_table.",
+      "help": "Fichier d'une étape précédente : <étape>/<fichier> sous /files/in. Une archive ZIP (Shapefile zippé…) est lue en place, un fichier gzip aussi. Une seule source : input, object, url ou source_table.",
       "placeholder": "telecharger/communes.zip"
+    },
+    {
+      "key": "object",
+      "label": "Fichier envoyé",
+      "type": "text",
+      "env": "GEO_OBJECT",
+      "help": "Fichier envoyé dans les sources du projet (console, poad source import) : poad-sources/<chemin>. Lu par l'étape auprès de poad (GET …/object, jeton de l'étape), jamais par la sortie. Une seule source : input, object, url ou source_table.",
+      "placeholder": "poad-sources/communes/communes.zip"
     },
     {
       "key": "url",

@@ -179,6 +179,7 @@ const DOCKER = Bun.which("docker") && Bun.spawnSync(["docker", "image", "inspect
 describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
   let server: ReturnType<typeof Bun.serve>;
   let results: any[] = [];
+  let objectCalls: string[] = [];
   let work = "";
   beforeAll(() => {
     work = mkdtempSync(join(tmpdir(), "gdal-run-"));
@@ -187,6 +188,11 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
       port: 0,
       hostname: "0.0.0.0",
       async fetch(req) {
+        // Fichier envoyé (GET …/object, jeton de l'étape) : le Shapefile zippé préparé plus bas
+        if (req.method === "GET" && new URL(req.url).pathname.endsWith("/s1/object")) {
+          objectCalls.push(req.headers.get("authorization") ?? "");
+          return existsSync(join(work, "in", "prep", "reperes.zip")) ? new Response(Bun.file(join(work, "in", "prep", "reperes.zip"))) : new Response("absent", { status: 404 });
+        }
         if (req.method === "POST") results.push(await req.json());
         return Response.json({});
       },
@@ -244,6 +250,18 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     expect(layer.features).toBe(2);
     expect(layer.epsg).toBe(2154);
     expect(layer.fields.map((f: any) => f.name)).toEqual(["nom", "n"]);
+  }, 60_000);
+
+  test("info : fichier envoyé (object) lu auprès de poad avec le jeton de l'étape", async () => {
+    objectCalls = [];
+    const r = await step({ GEO_OPERATION: "info", GEO_OBJECT: "poad-sources/reperes/reperes.zip" });
+    expect(r.exit).toBe(0);
+    expect(objectCalls).toEqual(["Bearer jeton-de-test"]);
+    expect(r.result.output.info.layers[0].features).toBe(2);
+    expect(r.log).toContain("fichier envoyé poad-sources/reperes/reperes.zip");
+    const bad = await step({ GEO_OPERATION: "info", GEO_OBJECT: "poad-sources/../x" });
+    expect(bad.exit).toBe(1);
+    expect(bad.result.error.message).toMatch(/poad-sources\/<chemin>/);
   }, 60_000);
 
   test("GDAL ne sort pas sur le réseau, même par /vsicurl/", async () => {
