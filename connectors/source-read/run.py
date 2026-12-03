@@ -101,6 +101,10 @@ class SendError(Exception):
     pass
 
 
+# Appels à poad (rappel de l'étape, fichier envoyé) : à l'engine en direct, jamais par la sortie
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _step_url():
     url = os.environ.get("POAD_STEP_URL", "")
     token = os.environ.get("POAD_STEP_TOKEN", "")
@@ -122,7 +126,7 @@ def _send(method, path, body, content_type, length=None):
             body.seek(0)
         request = urllib.request.Request(base + path, data=body, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with _DIRECT.open(request, timeout=120) as response:
                 response.read()
                 return
         except urllib.error.HTTPError as error:
@@ -642,7 +646,7 @@ def open_source():
         base, token = _step_url()
         request = urllib.request.Request(base + "/object", headers={"Authorization": "Bearer " + token})
         try:
-            response = urllib.request.urlopen(request, timeout=READ_TIMEOUT)
+            response = _DIRECT.open(request, timeout=READ_TIMEOUT)
         except (urllib.error.URLError, OSError) as error:
             raise _http_failure("Fichier envoyé « %s »" % name, error) from None
         size = response.headers.get("Content-Length")
