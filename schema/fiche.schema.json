@@ -21,6 +21,17 @@
     },
     "name": { "type": "string", "minLength": 1 },
     "description": { "type": "string", "minLength": 1 },
+    "deprecated": {
+      "type": "object",
+      "description": "Connecteur obsolète : gardé au catalogue pour les flows qui le nomment, plus proposé pour un nouveau flow.",
+      "required": ["since", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "since": { "type": "string", "description": "Version de l'engine depuis laquelle il est obsolète (0.69.0)." },
+        "replacement": { "type": "string", "description": "Ce qui le remplace." },
+        "message": { "type": "string", "minLength": 1, "description": "Explication, en français." }
+      }
+    },
     "category": {
       "description": "Identifiant d'une catégorie de categories.json.",
       "type": "string",
