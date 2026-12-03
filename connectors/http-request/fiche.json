@@ -1,6 +1,6 @@
 {
   "id": "http-request",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Requête HTTP",
   "description": "Appelle une adresse HTTP ou HTTPS et rend le code, les en-têtes et le corps de la réponse.",
   "category": "internet",
@@ -15,7 +15,7 @@
       "type": "text",
       "required": true,
       "env": "HTTP_URL",
-      "help": "Adresse complète, en http:// ou https://.",
+      "help": "Adresse complète, en http:// ou https://. Avec une connexion (connection: de l'étape), un chemin : /v1/ressources.",
       "placeholder": "https://api.exemple.fr/v1/ressources"
     },
     {
@@ -48,7 +48,7 @@
       "type": "boolean",
       "default": false,
       "env": "HTTP_FOLLOW_REDIRECTS",
-      "help": "Cinq redirections au plus. Les en-têtes ajoutés sont renvoyés à l'adresse de redirection, sauf Authorization quand l'hôte change."
+      "help": "Cinq redirections au plus, chacune repassant par la sortie gardée de l'engine. Les en-têtes ajoutés sont renvoyés à l'adresse de redirection, sauf Authorization quand l'hôte change. Sans effet avec une connexion."
     },
     {
       "key": "public_only",
@@ -56,7 +56,7 @@
       "type": "boolean",
       "default": false,
       "env": "HTTP_PUBLIC_ONLY",
-      "help": "Refuse une adresse interne (réseau privé, localhost, l'engine…), y compris après une redirection ; la connexion part vers l'adresse vérifiée. Posé par poad pour l'étape « télécharger » d'une source."
+      "help": "Exige la sortie gardée de l'engine (poad-egress), qui refuse toujours une adresse interne, y compris après une redirection. Gardé pour les flows existants."
     },
     {
       "key": "fail_on_error",
@@ -75,6 +75,7 @@
       "placeholder": "export.csv"
     }
   ],
+  "connection": { "env": "HTTP_CONNECTION" },
   "credential": {
     "type": "http_header",
     "required": false,
