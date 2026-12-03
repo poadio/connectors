@@ -277,9 +277,15 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     expect(r.files).toEqual([]);
   }, 60_000);
 
-  test("adresse interne refusée avant toute requête", async () => {
-    const r = await step({ GEO_OPERATION: "info", GEO_URL: "http://169.254.169.254/latest/meta-data/" });
+  test("adresse interne refusée avant toute requête (seconde barrière, devant la sortie)", async () => {
+    const r = await step({ GEO_OPERATION: "info", GEO_URL: "http://169.254.169.254/latest/meta-data/", HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "host.docker.internal" });
     expect(r.exit).toBe(1);
     expect(r.result.error.message).toMatch(/Adresse interne refusée/);
+  }, 60_000);
+
+  test("sans sortie (HTTP_PROXY absent) : aucune adresse téléchargée", async () => {
+    const r = await step({ GEO_OPERATION: "info", GEO_URL: "https://example.org/a.geojson" });
+    expect(r.exit).toBe(1);
+    expect(r.result.error.message).toMatch(/Pas de sortie gardée/);
   }, 60_000);
 });
