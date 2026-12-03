@@ -22,7 +22,7 @@ describe("catalogue réel", () => {
   test("est valide", () => {
     const { errors, catalog } = validateCatalog(ROOT);
     expect(errors).toEqual([]);
-    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "http-request", "mediainfo", "postgres", "source-read"]);
+    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
     expect(catalog.credentials.map((credential) => credential.type)).toEqual(["api_key", "http_header", "mysql", "postgres", "s3", "sftp"]);
   });
 
@@ -43,7 +43,7 @@ describe("catalogue réel", () => {
     const second = buildCatalog(ROOT);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     expect(first.version).toBe(1);
-    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "http-request", "mediainfo", "postgres", "source-read"]);
+    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
     const http = first.connectors.find((connector) => connector.id === "http-request");
     expect(String(http?.scriptContent)).toContain("poad_output_file");
     const read = first.connectors.find((connector) => connector.id === "source-read");
