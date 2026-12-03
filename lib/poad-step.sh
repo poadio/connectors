@@ -118,11 +118,17 @@ poad_json_string() {
 
 # _poad_send <méthode> <adresse> <type de contenu> <fichier du corps>
 # Envoie le fichier à poad avec le jeton de l'étape. Réussit sur une réponse 2xx.
+# Les appels à poad vont à l'engine en direct, jamais par la sortie (HTTP_PROXY posé pour le reste de l'étape) :
+# le wget de busybox ne lit pas NO_PROXY
+_poad_direct() {
+  env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy "$@"
+}
+
 _poad_send() {
   _poad_check_env || return 2
   if command -v curl >/dev/null 2>&1; then
     if [ "$1" = "PUT" ]; then
-      _poad_code=$(curl -q -g -sS --retry 2 --connect-timeout 15 \
+      _poad_code=$(_poad_direct curl -q -g -sS --retry 2 --connect-timeout 15 \
         -o /dev/null -w '%{http_code}' \
         -H "Authorization: Bearer ${POAD_STEP_TOKEN}" \
         -H "Content-Type: $3" \
@@ -131,7 +137,7 @@ _poad_send() {
         return 1
       }
     else
-      _poad_code=$(curl -q -g -sS --retry 2 --connect-timeout 15 --max-time 120 \
+      _poad_code=$(_poad_direct curl -q -g -sS --retry 2 --connect-timeout 15 --max-time 120 \
         -o /dev/null -w '%{http_code}' -X "$1" \
         -H "Authorization: Bearer ${POAD_STEP_TOKEN}" \
         -H "Content-Type: $3" \
@@ -148,7 +154,7 @@ _poad_send() {
   fi
   if command -v wget >/dev/null 2>&1; then
     if [ "$1" = "POST" ]; then
-      wget -q -O /dev/null \
+      _poad_direct wget -q -O /dev/null \
         --header "Authorization: Bearer ${POAD_STEP_TOKEN}" \
         --header "Content-Type: $3" \
         --post-file "$4" "$2" || {
@@ -158,7 +164,7 @@ _poad_send() {
       return 0
     fi
     # Le wget de busybox ne connaît que GET et POST : --method demande GNU wget.
-    wget -q -O /dev/null \
+    _poad_direct wget -q -O /dev/null \
       --header "Authorization: Bearer ${POAD_STEP_TOKEN}" \
       --header "Content-Type: $3" \
       --method="$1" --body-file="$4" "$2" || {

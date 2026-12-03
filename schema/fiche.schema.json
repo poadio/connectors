@@ -67,6 +67,13 @@
       "type": "array",
       "items": { "$ref": "#/$defs/parameter" }
     },
+    "connection": {
+      "description": "Le connecteur sait appeler par une connexion nommée (poad/connections/<nom>.yaml) : variable qui reçoit son nom quand l'étape porte connection:. L'appel passe par le service de sortie de l'engine (POAD_EGRESS_URL, POAD_EGRESS_TOKEN), qui ajoute l'adresse de base et le credential.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["env"],
+      "properties": { "env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" } }
+    },
     "credential": { "$ref": "#/$defs/credential" },
     "outputs": {
       "type": "array",

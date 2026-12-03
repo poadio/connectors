@@ -353,8 +353,9 @@ describe.skipIf(!PYTHON)("source-read : mode échantillon", () => {
     expect(csv.s.details.csv).toEqual({ delimiter: ";" });
   });
 
-  test("une adresse interne est refusée en échantillon comme en lecture", async () => {
+  test("sans sortie gardée, aucune adresse n'est lue, en échantillon comme en lecture", async () => {
+    // La garde des adresses est dans poad-egress (test/source-read-guard.test.ts)
     const run = await read({ format: "ics", sample: "5", url: `${origin}/agenda.ics` });
-    expect(run.error).toContain("Adresse interne refusée");
+    expect(run.error).toContain("Pas de sortie gardée");
   });
 });
