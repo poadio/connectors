@@ -1,0 +1,350 @@
+{
+  "id": "gdal",
+  "version": "1.0.0",
+  "name": "GDAL (données géographiques)",
+  "description": "Convertit, reprojette et décrit des données géographiques avec GDAL : vecteur vers un fichier (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou une table PostGIS du projet, raster vers GeoTIFF ou COG, et description (couches, champs, SRS, emprise) rendue dans la sortie de l'étape.",
+  "category": "geo",
+  "tags": ["gdal", "ogr2ogr", "sig", "postgis", "shapefile", "geopackage", "geojson", "flatgeobuf", "geotiff", "cog", "reprojection", "lambert 93", "import", "export"],
+  "image": "ghcr.io/osgeo/gdal:ubuntu-small-3.13.3@sha256:64250faf833c06d4b21afce4c27190039ba7ab58d70f0eebc87cf77d929c0b40",
+  "script": "run.py",
+  "modules": [
+    "gdalstep/__init__.py",
+    "gdalstep/archive.py",
+    "gdalstep/guard.py",
+    "gdalstep/params.py",
+    "gdalstep/step.py",
+    "gdalstep/summary.py",
+    "gdalstep/tools.py"
+  ],
+  "command": ["python3", "-I", "-u", "/poad/run.sh"],
+  "parameters": [
+    {
+      "key": "operation",
+      "label": "Opération",
+      "type": "choice",
+      "required": true,
+      "options": [
+        { "value": "convert", "label": "Convertir un vecteur (ogr2ogr)" },
+        { "value": "raster", "label": "Convertir un raster (gdalwarp, gdal_translate)" },
+        { "value": "info", "label": "Décrire une source (ogrinfo, gdalinfo)" }
+      ],
+      "default": "convert",
+      "env": "GEO_OPERATION"
+    },
+    {
+      "key": "input",
+      "label": "Fichier à lire",
+      "type": "text",
+      "env": "GEO_INPUT",
+      "help": "Fichier d'une étape précédente : <étape>/<fichier> sous /files/in. Une archive ZIP (Shapefile zippé…) est lue en place, un fichier gzip aussi. Une seule source : input, url ou source_table.",
+      "placeholder": "telecharger/communes.zip"
+    },
+    {
+      "key": "url",
+      "label": "Adresse",
+      "type": "text",
+      "env": "GEO_URL",
+      "help": "Adresse http(s) publique, téléchargée par l'étape (jamais par GDAL) avec la garde des adresses : réseau privé, localhost, l'engine et les projets poad sont refusés, chaque redirection est revérifiée. Sans secret : une source protégée passe par une étape http-request et son credential, puis input.",
+      "placeholder": "https://www.data.gouv.fr/…/communes.zip"
+    },
+    {
+      "key": "source_table",
+      "label": "Table source",
+      "type": "text",
+      "env": "GEO_SOURCE_TABLE",
+      "help": "Table de la base du projet à lire (schéma.table), pour l'exporter en fichier ou la décrire. Demande le credential project-db.",
+      "placeholder": "public.communes",
+      "showIf": { "operation": ["convert", "info"] }
+    },
+    {
+      "key": "inner_path",
+      "label": "Fichier dans l'archive",
+      "type": "text",
+      "env": "GEO_INNER_PATH",
+      "help": "Chemin du jeu de données dans une archive ZIP, s'il y en a plusieurs (COMMUNE/COMMUNE.shp). Sans lui, le seul jeu de données de l'archive.",
+      "placeholder": "COMMUNE/COMMUNE.shp"
+    },
+    {
+      "key": "layer",
+      "label": "Couche",
+      "type": "text",
+      "env": "GEO_LAYER",
+      "help": "Couche de la source (GeoPackage à plusieurs couches…). Sans elle : toutes les couches (convert vers un format qui en tient plusieurs, info) ou la seule couche.",
+      "showIf": { "operation": ["convert", "info"] }
+    },
+    {
+      "key": "destination",
+      "label": "Destination",
+      "type": "choice",
+      "options": [
+        { "value": "file", "label": "Fichier d'étape" },
+        { "value": "table", "label": "Table PostGIS du projet" }
+      ],
+      "default": "file",
+      "env": "GEO_DESTINATION",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "format",
+      "label": "Format du fichier",
+      "type": "choice",
+      "options": [
+        { "value": "gpkg", "label": "GeoPackage (.gpkg)" },
+        { "value": "geojson", "label": "GeoJSON (.geojson)" },
+        { "value": "shp_zip", "label": "Shapefile zippé (.shp.zip)" },
+        { "value": "fgb", "label": "FlatGeobuf (.fgb)" },
+        { "value": "csv", "label": "CSV, géométrie en WKT (.csv)" },
+        { "value": "kml", "label": "KML (.kml)" }
+      ],
+      "default": "gpkg",
+      "env": "GEO_FORMAT",
+      "help": "GeoJSON, FlatGeobuf et CSV tiennent une seule couche. GeoParquet n'est pas proposé : le pilote Parquet n'est pas dans l'image GDAL ubuntu-small.",
+      "showIf": { "operation": ["convert"], "destination": ["file"] }
+    },
+    {
+      "key": "raster_format",
+      "label": "Format du raster",
+      "type": "choice",
+      "options": [
+        { "value": "cog", "label": "COG, GeoTIFF optimisé pour le cloud (.tif)" },
+        { "value": "gtiff", "label": "GeoTIFF tuilé (.tif)" }
+      ],
+      "default": "cog",
+      "env": "GEO_RASTER_FORMAT",
+      "showIf": { "operation": ["raster"] }
+    },
+    {
+      "key": "output",
+      "label": "Nom du fichier produit",
+      "type": "text",
+      "env": "GEO_OUTPUT",
+      "help": "Lettres, chiffres, « . », « _ » et « - » ; l'extension du format est ajoutée si elle manque. Par défaut : le nom de la source. Un fichier d'étape fait 64 Mio au plus.",
+      "placeholder": "communes.gpkg"
+    },
+    {
+      "key": "table",
+      "label": "Table de destination",
+      "type": "text",
+      "env": "GEO_TABLE",
+      "help": "schéma.table en minuscules (public.communes ; sans schéma : public). Les schémas système de poad sont refusés. Demande le credential project-db et PostGIS dans la base.",
+      "placeholder": "public.reperes_crue",
+      "showIf": { "operation": ["convert"], "destination": ["table"] }
+    },
+    {
+      "key": "mode",
+      "label": "Si la table existe",
+      "type": "choice",
+      "options": [
+        { "value": "create", "label": "Échouer (create)" },
+        { "value": "overwrite", "label": "La remplacer (overwrite)" },
+        { "value": "append", "label": "Ajouter les lignes (append)" }
+      ],
+      "default": "create",
+      "env": "GEO_MODE",
+      "help": "Le chargement se fait dans une seule transaction : en cas d'échec, rien n'est écrit.",
+      "showIf": { "operation": ["convert"], "destination": ["table"] }
+    },
+    {
+      "key": "geometry_column",
+      "label": "Colonne géométrie",
+      "type": "text",
+      "default": "geom",
+      "env": "GEO_GEOMETRY_COLUMN",
+      "help": "Nom de la colonne géométrie d'une table créée (geom).",
+      "showIf": { "operation": ["convert"], "destination": ["table"] }
+    },
+    {
+      "key": "where",
+      "label": "Filtre",
+      "type": "text",
+      "env": "GEO_WHERE",
+      "help": "Filtre attributaire : colonnes, nombres, 'textes', comparaisons, AND, OR, NOT, IN, IS NULL, LIKE, BETWEEN, parenthèses. Ni fonction, ni sous-requête, ni point-virgule.",
+      "placeholder": "insee_dep = '30' AND population > 1000",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "select",
+      "label": "Colonnes gardées",
+      "type": "text",
+      "env": "GEO_SELECT",
+      "help": "Noms des colonnes séparés par des virgules ; la géométrie est toujours gardée. Sans lui : toutes.",
+      "placeholder": "insee_com, nom, population",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "s_srs",
+      "label": "SRS de la source",
+      "type": "text",
+      "env": "GEO_S_SRS",
+      "help": "À donner seulement si la source n'en déclare pas (Shapefile sans .prj) : autorité:code, EPSG:2154.",
+      "placeholder": "EPSG:2154",
+      "showIf": { "operation": ["convert", "raster"] }
+    },
+    {
+      "key": "t_srs",
+      "label": "Reprojeter vers",
+      "type": "text",
+      "env": "GEO_T_SRS",
+      "help": "SRS d'arrivée, autorité:code : EPSG:4326 (WGS 84), EPSG:2154 (Lambert 93), EPSG:3857. Ni WKT, ni chaîne PROJ.",
+      "placeholder": "EPSG:4326",
+      "showIf": { "operation": ["convert", "raster"] }
+    },
+    {
+      "key": "geometry_type",
+      "label": "Type de géométrie",
+      "type": "choice",
+      "options": [
+        { "value": "auto", "label": "Automatique (multi vers PostGIS pour lignes et polygones)" },
+        { "value": "keep", "label": "Celui de la source" },
+        { "value": "POINT", "label": "Point" },
+        { "value": "MULTIPOINT", "label": "MultiPoint" },
+        { "value": "LINESTRING", "label": "LineString" },
+        { "value": "MULTILINESTRING", "label": "MultiLineString" },
+        { "value": "POLYGON", "label": "Polygon" },
+        { "value": "MULTIPOLYGON", "label": "MultiPolygon" },
+        { "value": "GEOMETRY", "label": "Géométrie quelconque" },
+        { "value": "PROMOTE_TO_MULTI", "label": "Promouvoir en multi" },
+        { "value": "CONVERT_TO_LINEAR", "label": "Courbes converties en lignes" }
+      ],
+      "default": "auto",
+      "env": "GEO_GEOMETRY_TYPE",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "make_valid",
+      "label": "Rendre les géométries valides",
+      "type": "boolean",
+      "default": false,
+      "env": "GEO_MAKE_VALID",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "explode_collections",
+      "label": "Éclater les collections",
+      "type": "boolean",
+      "default": false,
+      "env": "GEO_EXPLODE_COLLECTIONS",
+      "help": "Un objet par partie d'une géométrie multiple.",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "encoding",
+      "label": "Encodage d'un Shapefile",
+      "type": "choice",
+      "options": ["auto", "UTF-8", "CP1252", "ISO-8859-1", "ISO-8859-15"],
+      "default": "auto",
+      "env": "GEO_ENCODING",
+      "help": "auto : celui du fichier .cpg, sinon celui que GDAL devine. Les fichiers écrits sont en UTF-8.",
+      "showIf": { "operation": ["convert"] }
+    },
+    {
+      "key": "bbox",
+      "label": "Emprise",
+      "type": "text",
+      "env": "GEO_BBOX",
+      "help": "xmin,ymin,xmax,ymax : convert garde les objets qui la touchent ; raster découpe l'image. Dans le SRS de la source, ou dans bbox_srs.",
+      "placeholder": "3.5,43.5,4.5,44.5",
+      "showIf": { "operation": ["convert", "raster"] }
+    },
+    {
+      "key": "bbox_srs",
+      "label": "SRS de l'emprise",
+      "type": "text",
+      "env": "GEO_BBOX_SRS",
+      "placeholder": "EPSG:4326",
+      "showIf": { "operation": ["convert", "raster"] }
+    },
+    {
+      "key": "resolution",
+      "label": "Résolution",
+      "type": "text",
+      "env": "GEO_RESOLUTION",
+      "help": "Taille d'un pixel dans le SRS d'arrivée : 10 (carré) ou 10,20 (x,y).",
+      "placeholder": "10",
+      "showIf": { "operation": ["raster"] }
+    },
+    {
+      "key": "resampling",
+      "label": "Rééchantillonnage",
+      "type": "choice",
+      "options": ["near", "bilinear", "cubic", "cubicspline", "lanczos", "average", "mode", "min", "max", "med", "q1", "q3"],
+      "default": "near",
+      "env": "GEO_RESAMPLING",
+      "help": "near pour des classes (occupation du sol), bilinear ou cubic pour des valeurs continues (altitude).",
+      "showIf": { "operation": ["raster"] }
+    },
+    {
+      "key": "compression",
+      "label": "Compression",
+      "type": "choice",
+      "options": ["deflate", "lzw", "zstd", "none"],
+      "default": "deflate",
+      "env": "GEO_COMPRESSION",
+      "showIf": { "operation": ["raster"] }
+    },
+    {
+      "key": "info_kind",
+      "label": "Nature de la source",
+      "type": "choice",
+      "options": [
+        { "value": "auto", "label": "Automatique (vecteur, sinon raster)" },
+        { "value": "vector", "label": "Vecteur" },
+        { "value": "raster", "label": "Raster" }
+      ],
+      "default": "auto",
+      "env": "GEO_INFO_KIND",
+      "showIf": { "operation": ["info"] }
+    },
+    {
+      "key": "max_input_mb",
+      "label": "Taille maximale de la source (Mio)",
+      "type": "number",
+      "min": 1,
+      "max": 4096,
+      "default": 512,
+      "env": "GEO_MAX_INPUT_MB",
+      "help": "Au-delà, le téléchargement s'arrête et l'étape échoue. Le disque de travail de l'étape doit aussi tenir la source et le résultat."
+    },
+    {
+      "key": "max_seconds",
+      "label": "Durée maximale (s)",
+      "type": "number",
+      "min": 10,
+      "max": 3600,
+      "default": 1800,
+      "env": "GEO_MAX_SECONDS",
+      "help": "Téléchargement et GDAL compris : au-delà, GDAL est arrêté, les fichiers temporaires retirés et l'étape échoue."
+    }
+  ],
+  "credential": {
+    "type": "postgres",
+    "required": false,
+    "env": {
+      "host": "PGHOST",
+      "port": "PGPORT",
+      "database": "PGDATABASE",
+      "user": "PGUSER",
+      "password": "PGPASSWORD",
+      "sslmode": "PGSSLMODE"
+    }
+  },
+  "outputs": [
+    { "key": "operation", "type": "string", "description": "convert, raster ou info." },
+    { "key": "file", "type": "string", "description": "Nom du fichier d'étape produit (convert vers un fichier, raster) ; les étapes suivantes le lisent sous /files/in/<étape>/<file>." },
+    { "key": "table", "type": "string", "description": "convert vers une table : schéma.table écrite." },
+    { "key": "features", "type": "number", "description": "Nombre d'objets écrits (convert : dans le fichier ou la table, après l'opération) ou lus (info)." },
+    { "key": "epsg", "type": "number", "description": "Code EPSG du résultat (première couche) ; null si le SRS n'a pas de code EPSG." },
+    { "key": "extent", "type": "array", "description": "Emprise du résultat [xmin, ymin, xmax, ymax], dans son SRS." },
+    { "key": "layers", "type": "array", "description": "convert : couches écrites, { name, features, geometry_type, epsg, srs, extent, fields: [{ name, type }] }." },
+    { "key": "info", "type": "object", "description": "info : { kind: vector, driver, layer_count, layers: [{ name, features, geometry_type, geometry_column, epsg, srs, extent, fields }] } ou { kind: raster, driver, width, height, band_count, bands, epsg, srs, resolution, extent, compression }." },
+    { "key": "raster", "type": "object", "description": "raster : description du fichier produit (mêmes clés que info pour un raster)." },
+    { "key": "source", "type": "object", "description": "Source lue : { label (fichier, adresse sans paramètres ou table), layer, layers }." },
+    { "key": "destination", "type": "object", "description": "{ kind: file, file, format, driver, size } ou { kind: table, schema, table, mode, geometry_column }." },
+    { "key": "options", "type": "object", "description": "Options appliquées (where, select, s_srs, t_srs, bbox, resolution…)." },
+    { "key": "warnings", "type": "object", "description": "Avertissements de GDAL : { count, examples } (20 exemples au plus) ; chaque ligne est aussi au journal de l'étape." },
+    { "key": "duration_s", "type": "number", "description": "Durée de l'étape, en secondes." }
+  ],
+  "produces": ["file"],
+  "resources": { "cpu": 1, "memory": "2Gi" },
+  "timeout": 3600
+}
