@@ -58,10 +58,17 @@ save_as=${HTTP_SAVE_AS:-}
 if [ -z "$url" ]; then
   poad_fail "Le paramètre « url » est obligatoire."
 fi
-case "$url" in
-  http://* | https://*) ;;
-  *) poad_fail "L'adresse doit commencer par http:// ou https://." ;;
-esac
+if [ -n "${HTTP_CONNECTION:-}" ]; then
+  case "$url" in
+    /*) ;;
+    *) poad_fail "Avec une connexion, « url » est un chemin qui commence par / (l'adresse de base est celle de la connexion)." ;;
+  esac
+else
+  case "$url" in
+    http://* | https://*) ;;
+    *) poad_fail "L'adresse doit commencer par http:// ou https://." ;;
+  esac
+fi
 if has_line_break "$url"; then
   poad_fail "L'adresse contient un saut de ligne."
 fi
@@ -74,119 +81,32 @@ case "$save_as" in
   .* | *[!A-Za-z0-9._-]*) poad_fail "Nom de fichier invalide : « $save_as » (lettres, chiffres, point, tiret, souligné)." ;;
 esac
 
-# --- Garde des adresses (public_only) --------------------------------------
-# Étape « télécharger » d'une source : l'adresse doit viser internet, avec les règles de meta et de source-read
-# (réseaux privés, boucle et lien locaux, CGNAT, multicast ; IPv6 ::1, fc00::/7, fe80::/10, ::ffff:a.b.c.d et
-# 64:ff9b::/96 jugés sur leur IPv4, le reste de 64:ff9b::/32 refusé ; noms sans point, localhost, *.internal,
-# *.svc, l'hôte de l'engine). Le nom est résolu ici (getent), chaque adresse jugée, puis curl se connecte à
-# l'adresse VÉRIFIÉE (--resolve : pas de seconde résolution, SNI et certificat sur le nom). Les redirections sont
-# suivies à la main, chacune repassant par la garde ; l'en-tête du credential ne suit pas vers un autre hôte.
+# --- Sortie ------------------------------------------------------------------
+# Tout appel sort par le service de sortie de l'engine (poad-egress) : HTTP_PROXY / HTTPS_PROXY posés par poad,
+# curl les suit. C'est lui qui refuse une adresse interne, à chaque saut de redirection (une seule garde, en Go,
+# docs/egress.md). Connexion nommée (HTTP_CONNECTION) : url est un chemin, appelé par la sortie qui ajoute
+# l'adresse de base et le credential ; l'étape ne voit jamais le secret.
 
-# Code 0 si l'adresse (IPv4 ou IPv6) est interne ou illisible.
-ip_internal() {
-  printf '%s\n' "$1" | awk '
-    function v4bad(a,   p, n) {
-      n = split(a, p, ".")
-      if (n != 4) return 1
-      for (i = 1; i <= 4; i++) if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) return 1
-      x = p[1] + 0; y = p[2] + 0
-      return (x == 0 || x == 10 || x == 127 || (x == 100 && y >= 64 && y <= 127) || (x == 169 && y == 254) || (x == 172 && y >= 16 && y <= 31) || (x == 192 && y == 168) || (x == 192 && y == 0) || (x == 198 && (y == 18 || y == 19)) || x >= 224)
-    }
-    function hex(h) { return ("0x" h) + 0 }
-    function hexv(h,   k, c, v) { v = 0; h = tolower(h); for (k = 1; k <= length(h); k++) { c = index("0123456789abcdef", substr(h, k, 1)); if (!c) return -1; v = v * 16 + c - 1 } return v }
-    {
-      a = tolower($0); sub(/%.*/, "", a); gsub(/[][]/, "", a)
-      if (a ~ /^[0-9.]+$/) { exit v4bad(a) ? 0 : 1 }
-      if (a !~ /:/) exit 0
-      # Forme pointée finale (…:a.b.c.d) : deux groupes de 16 bits
-      tail4 = ""
-      if (match(a, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) { tail4 = substr(a, RSTART); a = substr(a, 1, RSTART - 1) "0:0" }
-      nd = split(a, halves, "::")
-      if (nd > 2) exit 0
-      nh = (halves[1] == "") ? 0 : split(halves[1], H, ":")
-      nt = (nd == 2 && halves[2] != "") ? split(halves[2], T, ":") : 0
-      if (nd == 1 && nh != 8) exit 0
-      fill = 8 - nh - nt
-      if (fill < 0) exit 0
-      n = 0
-      for (k = 1; k <= nh; k++) { g[++n] = hexv(H[k]) }
-      for (k = 1; k <= fill; k++) { g[++n] = 0 }
-      for (k = 1; k <= nt; k++) { g[++n] = hexv(T[k]) }
-      for (k = 1; k <= 8; k++) if (g[k] < 0 || g[k] > 65535) exit 0
-      v4 = (tail4 != "") ? tail4 : (int(g[7] / 256) "." (g[7] % 256) "." int(g[8] / 256) "." (g[8] % 256))
-      if (g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 65535) exit v4bad(v4) ? 0 : 1
-      if (g[1] == 100 && g[2] == 65435) {
-        if (g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0) exit v4bad(v4) ? 0 : 1
-        exit 0
-      }
-      if (g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0) {
-        if (g[7] == 0 && g[8] <= 1) exit 0
-        exit v4bad(v4) ? 0 : 1
-      }
-      if (int(g[1] / 512) == 126) exit 0          # fc00::/7
-      if (int(g[1] / 64) == 1018) exit 0          # fe80::/10
-      if (int(g[1] / 256) == 255) exit 0          # ff00::/8
-      exit 1
-    }'
-}
-
-# Code 0 si le nom est interne (sans point, localhost, .internal, .svc, l'engine).
-host_internal() {
-  h=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's/\.$//')
-  engine=$(printf '%s' "${POAD_STEP_URL:-}" | sed -n 's#^[a-z]*://\([^/:]*\).*#\1#p' | tr '[:upper:]' '[:lower:]')
-  case "$h" in
-    localhost | host.docker.internal | gateway.docker.internal | kubernetes | kubernetes.default | metadata.google.internal | metadata) return 0 ;;
-    *.localhost | *.local | *.internal | *.svc | *.svc.cluster.local) return 0 ;;
-    *.*) ;;
-    *) return 0 ;;
+connection=${HTTP_CONNECTION:-}
+egress=${POAD_EGRESS_URL:-}
+if [ -n "$connection" ]; then
+  case "$connection" in
+    "" | *[!a-z0-9-]*) poad_fail "Nom de connexion invalide : « $connection »." ;;
   esac
-  [ -n "$engine" ] && [ "$h" = "$engine" ] && return 0
-  return 1
-}
-
-# Pose url_host, url_port (adresse http(s) déjà vérifiée) ; refuse un identifiant dans l'adresse.
-url_parts() {
-  rest=${1#*://}
-  authority=${rest%%[/?#]*}
-  case "$authority" in *@*) poad_fail "Pas d'identifiant dans l'adresse : utilisez un credential." ;; esac
-  case "$authority" in
-    \[*\]:*) url_host=${authority%%]*}; url_host=${url_host#[}; url_port=${authority##*]:} ;;
-    \[*\]) url_host=${authority#[}; url_host=${url_host%]}; url_port="" ;;
-    *:*) url_host=${authority%%:*}; url_port=${authority##*:} ;;
-    *) url_host=$authority; url_port="" ;;
-  esac
-  if [ -z "$url_port" ]; then
-    case "$1" in https://*) url_port=443 ;; *) url_port=80 ;; esac
-  fi
-}
-
-# Pose pinned : l'adresse vérifiée à joindre, ou échoue (adresse interne refusée).
-guard_host() {
-  refused="Adresse interne refusée ($1) : une source se lit sur internet — réseau privé, lien local, localhost et l'engine lui-même ne sont jamais lus."
-  case "$1" in
-    *:* | [0-9]*.[0-9]*.[0-9]*.[0-9]*)
-      if printf '%s' "$1" | grep -q '^[0-9.]*$' || printf '%s' "$1" | grep -q ':'; then
-        ip_internal "$1" && poad_fail "$refused"
-        pinned=$1
-        return 0
-      fi
-      ;;
-  esac
-  host_internal "$1" && poad_fail "$refused"
-  addrs=$(getent ahosts "$1" 2>/dev/null | awk '{ print $1 }' | awk '!seen[$0]++') || true
-  [ -n "$addrs" ] || poad_fail "Nom inconnu : $1."
-  for a in $addrs; do
-    ip_internal "$a" && poad_fail "$refused"
-  done
-  pinned=$(printf '%s\n' "$addrs" | head -n 1)
-}
+  [ -n "$egress" ] || poad_fail "La connexion « $connection » demande le service de sortie de l'engine (POAD_EGRESS_URL absent)."
+fi
+if [ "${HTTP_PUBLIC_ONLY:-false}" = "true" ] && [ -z "$egress" ]; then
+  poad_fail "Adresses publiques seulement : cet engine ne donne pas de sortie gardée à l'étape (POAD_EGRESS_URL absent)."
+fi
 
 # --- Configuration curl -----------------------------------------------------
 
 cfg="$tmp/curl.cfg"
 has_content_type=0
+target=$url
+[ -z "$connection" ] || target="${egress%/}/v1/connections/$connection$url"
 {
-  printf 'url = "%s"\n' "$(cfg_quote "$url")"
+  printf 'url = "%s"\n' "$(cfg_quote "$target")"
   printf 'globoff\n'
   printf 'proto = "=http,https"\n'
   printf 'proto-redir = "=http,https"\n'
@@ -196,9 +116,12 @@ has_content_type=0
   printf 'show-error\n'
 } >"$cfg"
 
-public_only=${HTTP_PUBLIC_ONLY:-false}
-# public_only : les redirections sont suivies à la main (garde à chaque saut), jamais par curl
-if [ "${HTTP_FOLLOW_REDIRECTS:-false}" = "true" ] && [ "$public_only" != "true" ]; then
+if [ -n "$connection" ]; then
+  # Appel direct à la sortie (jamais par le proxy) ; le jeton de l'étape dit flow, exécution et étape au journal
+  printf 'noproxy = "*"\n' >>"$cfg"
+  printf 'header = "X-Poad-Egress-Token: %s"\n' "$(cfg_quote "${POAD_EGRESS_TOKEN:-}")" >>"$cfg"
+elif [ "${HTTP_FOLLOW_REDIRECTS:-false}" = "true" ]; then
+  # Chaque saut repasse par la sortie (proxy) : la garde vaut aussi après une redirection
   printf 'location\nmax-redirs = 5\n' >>"$cfg"
 fi
 
@@ -304,50 +227,10 @@ fi
 
 # --- Requête ----------------------------------------------------------------
 
-echo "$method $(printf '%s' "$url" | sed -e 's/[?].*$//')"
+echo "$method ${connection:+[$connection] }$(printf '%s' "$url" | sed -e 's/[?].*$//')"
 : >"$tmp/body"
 curl_rc=0
-if [ "$public_only" = "true" ]; then
-  # Chaque saut : garde, connexion à l'adresse vérifiée (--resolve) ; l'en-tête du credential seulement vers
-  # l'hôte d'origine
-  url_parts "$url"
-  first_host=$url_host
-  current=$url
-  hop=0
-  while :; do
-    url_parts "$current"
-    guard_host "$url_host"
-    hop_cfg="$tmp/curl-hop.cfg"
-    grep -v '^url = ' "$cfg" >"$hop_cfg"
-    if [ "$url_host" != "$first_host" ] && [ -n "${HTTP_AUTH_VALUE:-}" ]; then
-      auth_name=$(printf '%s' "${HTTP_AUTH_HEADER:-Authorization}")
-      grep -v "^header = \"$auth_name:" "$hop_cfg" >"$hop_cfg.tmp" && mv "$hop_cfg.tmp" "$hop_cfg"
-    fi
-    case "$pinned" in *:*) pin="[$pinned]" ;; *) pin=$pinned ;; esac
-    printf 'url = "%s"\nresolve = "%s:%s:%s"\n' "$(cfg_quote "$current")" "$url_host" "$url_port" "$pin" >>"$hop_cfg"
-    : >"$tmp/body"
-    curl_rc=0
-    curl -q -K "$hop_cfg" -D "$tmp/headers" -o "$tmp/body" -w '%{http_code} %{redirect_url}' >"$tmp/status" 2>"$tmp/err" || curl_rc=$?
-    [ "$curl_rc" -eq 0 ] || break
-    code=$(cut -d' ' -f1 <"$tmp/status")
-    next=$(cut -d' ' -f2- <"$tmp/status")
-    case "$code" in
-      301 | 302 | 303 | 307 | 308)
-        if [ "${HTTP_FOLLOW_REDIRECTS:-false}" = "true" ] && [ -n "$next" ]; then
-          hop=$((hop + 1))
-          [ "$hop" -le 5 ] || poad_fail "Trop de redirections (5 au plus)."
-          case "$next" in http://* | https://*) ;; *) poad_fail "Redirection vers une adresse non http(s)." ;; esac
-          current=$next
-          continue
-        fi
-        ;;
-    esac
-    printf '%s' "$code" >"$tmp/status"
-    break
-  done
-else
-  curl -q -K "$cfg" -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}' >"$tmp/status" 2>"$tmp/err" || curl_rc=$?
-fi
+curl -q -K "$cfg" -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}' >"$tmp/status" 2>"$tmp/err" || curl_rc=$?
 if [ "$curl_rc" -ne 0 ]; then
   poad_fail "Requête impossible : $(head -n 1 "$tmp/err" | sed -e 's/^curl: ([0-9]*) //')"
 fi
