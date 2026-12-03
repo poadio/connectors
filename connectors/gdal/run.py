@@ -98,8 +98,8 @@ def _local_name(name, path):
 
 def open_source(ctx, kind):
     """Rend { gdal, pg, label, layer, drivers } : chemin GDAL (ou « PG: »), couche éventuelle."""
-    given = [k for k, v in (("input", "GEO_INPUT"), ("url", "GEO_URL"), ("source_table", "GEO_SOURCE_TABLE")) if params.env(v) is not None]
-    allowed = ("input", "url") if kind == "raster" else ("input", "url", "source_table")
+    given = [k for k, v in (("input", "GEO_INPUT"), ("object", "GEO_OBJECT"), ("url", "GEO_URL"), ("source_table", "GEO_SOURCE_TABLE")) if params.env(v) is not None]
+    allowed = ("input", "object", "url") if kind == "raster" else ("input", "object", "url", "source_table")
     given_ok = [g for g in given if g in allowed]
     if not given_ok:
         raise Failure("Rien à lire : donnez %s." % " ou ".join("« %s »" % a for a in allowed))
@@ -129,6 +129,15 @@ def open_source(ctx, kind):
         os.symlink(path, local)
         label = os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in"))
         info("source : fichier %s (%s)" % (label, guard.human(size)))
+    elif given[0] == "object":
+        # Fichier envoyé dans les sources du projet (bucket poad-sources), servi par le service flows
+        name = guard.object_path(params.env("GEO_OBJECT"))
+        temp = os.path.join(folder, "objet")
+        info("source : fichier envoyé %s" % name)
+        guard.download_object(name, temp, ctx.max_bytes, ctx.deadline)
+        local = os.path.join(folder, _local_name(os.path.basename(name), temp))
+        os.rename(temp, local)
+        label = name
     else:
         url = params.env("GEO_URL").strip()
         temp = os.path.join(folder, "telechargement")
@@ -455,6 +464,8 @@ def precheck(operation):
         params.plain_name("layer", layer)
     if params.env("GEO_INPUT") is not None:
         params.input_path(params.env("GEO_INPUT"))
+    if params.env("GEO_OBJECT") is not None:
+        guard.object_path(params.env("GEO_OBJECT"))
     if params.env("GEO_SOURCE_TABLE") is not None and operation != "raster":
         params.table("source_table", "GEO_SOURCE_TABLE")
     if operation in ("convert", "raster"):

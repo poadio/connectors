@@ -16,7 +16,9 @@ import re
 import socket
 import ssl
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 
 from .step import Failure, info
 
@@ -220,6 +222,64 @@ def download(url, dest, max_bytes, deadline):
         conn.close()
     info("téléchargé : %s, %s en %.1f s" % (shown_url(final), human(size), time.monotonic() - started))
     return size, final
+
+
+# Fichier envoyé (bucket système poad-sources) : demandé à poad par GET $POAD_STEP_URL/object avec le jeton de
+# l'étape, jamais par la sortie (un appel à poad n'est pas une sortie) ; le service flows ne sert que l'objet que
+# nomme le paramètre object de cette étape.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+OBJECT_RE = re.compile(r"^poad-sources/[^\x00-\x1f\\]+$")
+
+
+def object_path(name):
+    """Valide « poad-sources/<chemin> » (ni .., ni segment vide). Rend le nom tel quel."""
+    name = (name or "").strip()
+    parts = name.split("/")
+    if not OBJECT_RE.match(name) or len(name) > 920 or any(p in ("", ".", "..") for p in parts[1:]):
+        raise Failure("Le paramètre « object » est le chemin d'un fichier envoyé : poad-sources/<chemin> (reçu : « %s »)." % name[:120])
+    return name
+
+
+def download_object(name, dest, max_bytes, deadline):
+    """Copie le fichier envoyé `name` dans `dest`, borné en taille et en temps. Rend la taille."""
+    url = os.environ.get("POAD_STEP_URL", "").rstrip("/")
+    token = os.environ.get("POAD_STEP_TOKEN", "")
+    if not url or not token:
+        raise Failure("POAD_STEP_URL ou POAD_STEP_TOKEN manquant : le fichier envoyé ne peut pas être demandé à poad.")
+    request = urllib.request.Request(url + "/object", headers={"Authorization": "Bearer " + token})
+    started = time.monotonic()
+    size = 0
+    try:
+        resp = _DIRECT.open(request, timeout=120)
+    except urllib.error.HTTPError as error:
+        raise Failure("Fichier envoyé « %s » : poad a répondu %d%s." % (name, error.code, " (fichier absent : envoyez-le de nouveau)" if error.code == 404 else "")) from None
+    except (urllib.error.URLError, OSError) as error:
+        raise Failure("Fichier envoyé « %s » : poad injoignable (%s)." % (name, getattr(error, "reason", error))) from None
+    try:
+        announced = resp.headers.get("Content-Length")
+        if announced and announced.isdigit() and int(announced) > max_bytes:
+            raise Failure("Fichier trop gros : %s, %s au plus (max_input_mb)." % (human(int(announced)), human(max_bytes)))
+        with open(dest, "wb") as out:
+            while True:
+                if time.monotonic() > deadline:
+                    raise Failure("Délai dépassé pendant la lecture du fichier envoyé (max_seconds).")
+                chunk = resp.read(CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise Failure("Fichier trop gros : plus de %s (max_input_mb)." % human(max_bytes))
+                out.write(chunk)
+    except BaseException:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise
+    finally:
+        resp.close()
+    info("fichier envoyé %s : %s en %.1f s" % (name, human(size), time.monotonic() - started))
+    return size
 
 
 def human(size):
