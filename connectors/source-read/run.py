@@ -935,6 +935,20 @@ def convert_rows(source, columns, fmt, problems):
 
 
 def max_rss_bytes():
+    """Pic de mémoire résidente de ce processus, en octets (None si inconnu).
+
+    Linux : VmHWM de /proc/self/status, le pic de l'espace mémoire du processus, remis à zéro par exec. Surtout pas
+    ru_maxrss : Linux le garde à travers execve, et un processus lancé par vfork/posix_spawn (Bun, Node, Python
+    subprocess…) hérite ainsi du pic de son parent (mesuré : Python lancé par un Bun de 314 Mio annonce 314 Mio de
+    ru_maxrss pour 8,7 Mio réels). macOS ne le transmet pas : ru_maxrss (en octets) y est juste.
+    """
+    try:
+        with open("/proc/self/status", "rb") as status:
+            for line in status:
+                if line.startswith(b"VmHWM:"):
+                    return int(line.split()[1]) * 1024  # en kB
+    except (OSError, ValueError, IndexError):
+        pass
     try:
         import resource
 
