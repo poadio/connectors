@@ -243,6 +243,35 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     expect(r.log).not.toContain("jeton-de-test");
   }, 60_000);
 
+  test("un GeoPackage à deux couches nommées : layer_name, puis append_to d'une étape précédente", async () => {
+    const first = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_T_SRS: "EPSG:4326", GEO_OUTPUT: "livrable", GEO_LAYER_NAME: "reperes_wgs84" });
+    expect(first.exit).toBe(0);
+    expect(first.result.output.layers.map((l: any) => l.name)).toEqual(["reperes_wgs84"]);
+    // Le fichier de l'étape précédente, tel que l'exécuteur le dépose sous /files/in/<étape>/
+    mkdirSync(join(work, "in", "conv"), { recursive: true });
+    Bun.write(join(work, "in", "conv", "livrable.gpkg"), Bun.file(join(work, "out", "livrable.gpkg")));
+    await Bun.sleep(50);
+    const second = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_APPEND_TO: "conv/livrable.gpkg", GEO_LAYER_NAME: "reperes_l93", GEO_WHERE: "n = 2" });
+    expect(second.exit).toBe(0);
+    expect(second.files).toEqual(["livrable.gpkg"]);
+    const layers = second.result.output.layers.map((l: any) => [l.name, l.features, l.epsg]).sort();
+    expect(layers).toEqual([["reperes_l93", 1, 2154], ["reperes_wgs84", 2, 4326]]);
+    expect(second.log).toContain("ajout à livrable.gpkg");
+    // Même nom de couche : refus clair par défaut, remplacée avec layer_mode overwrite
+    const clash = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_APPEND_TO: "conv/livrable.gpkg", GEO_LAYER_NAME: "reperes_wgs84" });
+    expect(clash.exit).toBe(1);
+    expect(clash.result.error.message).toMatch(/déjà la couche « reperes_wgs84 ».*layer_mode overwrite/);
+    expect(clash.files).toEqual([]);
+    const over = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_APPEND_TO: "conv/livrable.gpkg", GEO_LAYER_NAME: "reperes_wgs84", GEO_LAYER_MODE: "overwrite", GEO_WHERE: "n = 1" });
+    expect(over.exit).toBe(0);
+    expect(over.result.output.layers.find((l: any) => l.name === "reperes_wgs84").features).toBe(1);
+    // Hors GeoPackage, ou vers une table : refusé avant toute lecture
+    const geojson = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "geojson", GEO_APPEND_TO: "conv/livrable.gpkg" });
+    expect(geojson.result.error.message).toMatch(/GeoPackage/);
+    const table = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_DESTINATION: "table", GEO_TABLE: "public.x", GEO_LAYER_NAME: "y", PGHOST: "nulle-part" });
+    expect(table.result.error.message).toMatch(/« layer_name » ne sert qu'avec une destination fichier/);
+  }, 120_000);
+
   test("info : couches, champs, SRS 2154 dans la sortie", async () => {
     const r = await step({ GEO_OPERATION: "info", GEO_INPUT: "prep/reperes.zip" });
     expect(r.exit).toBe(0);
