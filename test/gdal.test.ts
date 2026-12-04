@@ -265,6 +265,10 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     const over = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_APPEND_TO: "conv/livrable.gpkg", GEO_LAYER_NAME: "reperes_wgs84", GEO_LAYER_MODE: "overwrite", GEO_WHERE: "n = 1" });
     expect(over.exit).toBe(0);
     expect(over.result.output.layers.find((l: any) => l.name === "reperes_wgs84").features).toBe(1);
+    // Couche source absente : le message nomme les couches de la source
+    const absent = await step({ GEO_OPERATION: "convert", GEO_INPUT: "conv/livrable.gpkg", GEO_FORMAT: "gpkg", GEO_LAYER: "absente" });
+    expect(absent.exit).toBe(1);
+    expect(absent.result.error.message).toMatch(/Couche « absente » introuvable. Couches de la source : reperes_wgs84\./);
     // Hors GeoPackage, ou vers une table : refusé avant toute lecture
     const geojson = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "geojson", GEO_APPEND_TO: "conv/livrable.gpkg" });
     expect(geojson.result.error.message).toMatch(/GeoPackage/);
