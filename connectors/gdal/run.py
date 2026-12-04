@@ -6,7 +6,9 @@
 #   convert  ogr2ogr, vecteur : d'un fichier (étape précédente ou adresse, ZIP et gzip lus en place) ou d'une table
 #            PostGIS du projet, vers un fichier d'étape (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou
 #            vers une table PostGIS du projet (create, overwrite, append) ; couche, filtre, colonnes, reprojection,
-#            type de géométrie, géométries rendues valides, collections éclatées, encodage, emprise.
+#            type de géométrie, géométries rendues valides, collections éclatées, encodage, emprise. Vers un fichier :
+#            couche nommée (layer_name, -nln) ; append_to ajoute la couche à un GeoPackage d'une étape précédente
+#            (-update, puis layer_mode : create, overwrite ou append), pour un seul fichier à plusieurs couches.
 #   raster   gdalwarp puis gdal_translate : GeoTIFF ou COG, reprojection, découpage par emprise, rééchantillonnage.
 #   info     ogrinfo / gdalinfo en JSON, résumé dans la sortie de l'étape (couches, champs, SRS, emprise, nombre
 #            d'objets ; taille, bandes, résolution d'un raster).
@@ -317,15 +319,43 @@ def op_convert(ctx):
         fmt = params.VECTOR_FORMATS[fmt_name]
         if not fmt["multi"] and len(chosen) != 1:
             raise Failure("La source a %d couches et le format %s n'en tient qu'une : précisez « layer » parmi %s." % (len(chosen), fmt_name, archive.listing([l["name"] for l in chosen])))
-        fallback = src["label"].split("/")[-1].split(".")[0] if not src["layer"] else src["layer"].split(".")[-1]
+        layer_name = params.env("GEO_LAYER_NAME")
+        layer_name = params.plain_name("layer_name", layer_name, 63) if layer_name is not None else None
+        if layer_name is not None and len(chosen) != 1:
+            raise Failure("La source a %d couches : « layer_name » ne nomme qu'une couche, précisez « layer » parmi %s." % (len(chosen), archive.listing([l["name"] for l in chosen])))
+        append_to = params.env("GEO_APPEND_TO")
+        base = None
+        if append_to is not None:
+            # Une couche de plus dans un fichier d'une étape précédente (GeoPackage) : il est copié, complété, et rendu
+            # sous son nom (ou « output »). Le fichier de l'étape précédente, lui, ne change pas.
+            if fmt_name != "gpkg":
+                raise Failure("« append_to » ajoute une couche à un GeoPackage : choisissez format gpkg (reçu : %s)." % fmt_name)
+            base = params.input_path(append_to)
+            if not base.lower().endswith(".gpkg"):
+                raise Failure("« append_to » doit nommer un GeoPackage (.gpkg) d'une étape précédente (reçu : %s)." % params.short(append_to))
+            fallback = os.path.basename(base)[: -len(".gpkg")]
+        else:
+            fallback = src["label"].split("/")[-1].split(".")[0] if not src["layer"] else src["layer"].split(".")[-1]
         name, path, deposit = destination_file(ctx, fmt_name, fmt["ext"], fallback)
         argv += ["-f", fmt["driver"]]
+        if base is not None:
+            existing = [l["name"] for l in parse_json(ctx.run(["ogrinfo", "-json", "-so", "-nocount", "-noextent", "-ro", "-if", "GPKG", base], capture=True, quiet=True), "ogrinfo").get("layers") or []]
+            target = layer_name or (chosen[0]["name"] if len(chosen) == 1 else None)
+            layer_mode = params.choice("layer_mode", "GEO_LAYER_MODE", params.MODES, "create")
+            clash = [n for n in ([target] if target else [l["name"] for l in chosen]) if n in existing]
+            if clash and layer_mode == "create":
+                raise Failure("Le fichier %s a déjà la couche « %s » : donnez un autre « layer_name », ou layer_mode overwrite (la remplacer) ou append (ajouter les objets). Couches du fichier : %s." % (os.path.basename(base), params.short(clash[0]), archive.listing(existing)))
+            shutil.copyfile(base, path)
+            argv += ["-update"] + (["-overwrite"] if layer_mode == "overwrite" else ["-append"] if layer_mode == "append" else [])
+            info("ajout à %s (couches : %s)" % (os.path.basename(base), archive.listing(existing)))
         for lco in fmt["lco"]:
             argv += ["-lco", lco]
+        if layer_name is not None:
+            argv += ["-nln", layer_name]
         argv += if_args(src["drivers"]) + options + [path, src["gdal"]]
         if src["layer"]:
             argv.append(src["layer"])
-        info("destination : fichier %s (%s)" % (name, fmt["driver"]))
+        info("destination : fichier %s (%s%s)" % (name, fmt["driver"], ", couche %s" % layer_name if layer_name else ""))
         ctx.run(argv, with_pg=src["pg"])
         if not os.path.exists(path):
             raise Failure("ogr2ogr n'a produit aucun fichier (source vide après filtre ?).")
@@ -484,12 +514,22 @@ def precheck(operation):
             params.table("table", "GEO_TABLE", required=True)
             params.choice("mode", "GEO_MODE", params.MODES, "create")
             require_pg("Une destination « table »")
+            for key, var in (("layer_name", "GEO_LAYER_NAME"), ("append_to", "GEO_APPEND_TO"), ("layer_mode", "GEO_LAYER_MODE")):
+                if params.env(var) is not None:
+                    raise Failure("« %s » ne sert qu'avec une destination fichier (vers une table, la couche est « table »)." % key)
         else:
             fmt = params.env("GEO_FORMAT")
             if fmt is not None and fmt.strip() in params.MISSING_FORMATS:
                 raise Failure(params.MISSING_FORMATS[fmt.strip()])
             fmt = params.choice("format", "GEO_FORMAT", tuple(params.VECTOR_FORMATS))
             params.output_name("output", params.env("GEO_OUTPUT"), params.VECTOR_FORMATS[fmt]["ext"], "x")
+            if params.env("GEO_LAYER_NAME") is not None:
+                params.plain_name("layer_name", params.env("GEO_LAYER_NAME"), 63)
+            if params.env("GEO_APPEND_TO") is not None:
+                if fmt != "gpkg":
+                    raise Failure("« append_to » ajoute une couche à un GeoPackage : choisissez format gpkg (reçu : %s)." % fmt)
+                params.input_path(params.env("GEO_APPEND_TO"))
+                params.choice("layer_mode", "GEO_LAYER_MODE", params.MODES, "create")
     if operation == "raster":
         fmt = params.choice("raster_format", "GEO_RASTER_FORMAT", tuple(params.RASTER_FORMATS), "cog")
         params.output_name("output", params.env("GEO_OUTPUT"), params.RASTER_FORMATS[fmt]["ext"], "x")

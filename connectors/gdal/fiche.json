@@ -1,8 +1,8 @@
 {
   "id": "gdal",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "name": "GDAL (données géographiques)",
-  "description": "Convertit, reprojette et décrit des données géographiques avec GDAL : vecteur vers un fichier (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou une table PostGIS du projet, raster vers GeoTIFF ou COG, et description (couches, champs, SRS, emprise) rendue dans la sortie de l'étape.",
+  "description": "Convertit, reprojette et décrit des données géographiques avec GDAL : vecteur vers un fichier (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou une table PostGIS du projet (couche nommée, plusieurs couches dans un même GeoPackage étape après étape), raster vers GeoTIFF ou COG, et description (couches, champs, SRS, emprise) rendue dans la sortie de l'étape.",
   "category": "geo",
   "tags": ["gdal", "ogr2ogr", "sig", "postgis", "shapefile", "geopackage", "geojson", "flatgeobuf", "geotiff", "cog", "reprojection", "lambert 93", "import", "export"],
   "image": "ghcr.io/osgeo/gdal:ubuntu-small-3.13.3@sha256:64250faf833c06d4b21afce4c27190039ba7ab58d70f0eebc87cf77d929c0b40",
@@ -128,6 +128,38 @@
       "env": "GEO_OUTPUT",
       "help": "Lettres, chiffres, « . », « _ » et « - » ; l'extension du format est ajoutée si elle manque. Par défaut : le nom de la source. Un fichier d'étape fait 64 Mio au plus.",
       "placeholder": "communes.gpkg"
+    },
+    {
+      "key": "layer_name",
+      "label": "Nom de la couche écrite",
+      "type": "text",
+      "env": "GEO_LAYER_NAME",
+      "help": "Nom de la couche dans le fichier produit (ogr2ogr -nln), 63 caractères au plus. Sans lui : le nom de la couche source. Une seule couche source (précisez « layer » si elle en a plusieurs).",
+      "placeholder": "communes",
+      "showIf": { "operation": ["convert"], "destination": ["file"] }
+    },
+    {
+      "key": "append_to",
+      "label": "Ajouter au GeoPackage",
+      "type": "text",
+      "env": "GEO_APPEND_TO",
+      "help": "GeoPackage d'une étape précédente (<étape>/<fichier> sous /files/in) : la couche est ajoutée à une copie de ce fichier (ogr2ogr -update), rendue sous le même nom (ou « output »). Enchaînez plusieurs étapes gdal pour un seul fichier à plusieurs couches. Format gpkg seulement.",
+      "placeholder": "communes/livrable.gpkg",
+      "showIf": { "operation": ["convert"], "destination": ["file"] }
+    },
+    {
+      "key": "layer_mode",
+      "label": "Si la couche existe déjà",
+      "type": "choice",
+      "options": [
+        { "value": "create", "label": "Échouer (create)" },
+        { "value": "overwrite", "label": "La remplacer (overwrite)" },
+        { "value": "append", "label": "Ajouter les objets (append)" }
+      ],
+      "default": "create",
+      "env": "GEO_LAYER_MODE",
+      "help": "Avec « append_to » : que faire si le GeoPackage a déjà une couche de ce nom.",
+      "showIf": { "operation": ["convert"], "destination": ["file"] }
     },
     {
       "key": "table",
@@ -340,10 +372,10 @@
     { "key": "operation", "type": "string", "description": "convert, raster ou info." },
     { "key": "file", "type": "string", "description": "Nom du fichier d'étape produit (convert vers un fichier, raster) ; les étapes suivantes le lisent sous /files/in/<étape>/<file>." },
     { "key": "table", "type": "string", "description": "convert vers une table : schéma.table écrite." },
-    { "key": "features", "type": "number", "description": "Nombre d'objets écrits (convert : dans le fichier ou la table, après l'opération) ou lus (info)." },
+    { "key": "features", "type": "number", "description": "Nombre d'objets écrits (convert : dans le fichier, toutes couches comprises, ou la table, après l'opération) ou lus (info)." },
     { "key": "epsg", "type": "number", "description": "Code EPSG du résultat (première couche) ; null si le SRS n'a pas de code EPSG." },
     { "key": "extent", "type": "array", "description": "Emprise du résultat [xmin, ymin, xmax, ymax], dans son SRS." },
-    { "key": "layers", "type": "array", "description": "convert : couches écrites, { name, features, geometry_type, epsg, srs, extent, fields: [{ name, type }] }." },
+    { "key": "layers", "type": "array", "description": "convert : couches du résultat (avec append_to, toutes celles du GeoPackage produit), { name, features, geometry_type, epsg, srs, extent, fields: [{ name, type }] }." },
     { "key": "info", "type": "object", "description": "info : { kind: vector, driver, layer_count, layers: [{ name, features, geometry_type, geometry_column, epsg, srs, extent, fields }] } ou { kind: raster, driver, width, height, band_count, bands, epsg, srs, resolution, extent, compression }." },
     { "key": "raster", "type": "object", "description": "raster : description du fichier produit (mêmes clés que info pour un raster)." },
     { "key": "source", "type": "object", "description": "Source lue : { label (fichier, adresse sans paramètres ou table), layer, layers }." },
