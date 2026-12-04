@@ -317,19 +317,20 @@ def download(url, dest, max_bytes, deadline):
     return size, final
 
 
-# Fichier envoyé (bucket système poad-sources) : demandé à poad par GET $POAD_STEP_URL/object avec le jeton de
+# Objet du Stockage du projet (« <bucket>/<chemin> » : un bucket du projet, ou poad-sources pour un fichier envoyé) :
+# demandé à poad par GET $POAD_STEP_URL/object avec le jeton de
 # l'étape, jamais par la sortie (un appel à poad n'est pas une sortie) ; le service flows ne sert que l'objet que
 # nomme le paramètre object de cette étape.
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-OBJECT_RE = re.compile(r"^poad-sources/[^\x00-\x1f\\]+$")
+OBJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,62}/[^\x00-\x1f\x7f\\]+$")
 
 
 def object_path(name):
-    """Valide « poad-sources/<chemin> » (ni .., ni segment vide). Rend le nom tel quel."""
+    """Valide « <bucket>/<chemin> » (ni .., ni ., ni segment vide). Rend le nom tel quel."""
     name = (name or "").strip()
     parts = name.split("/")
-    if not OBJECT_RE.match(name) or len(name) > 920 or any(p in ("", ".", "..") for p in parts[1:]):
-        raise Failure("Le paramètre « object » est le chemin d'un fichier envoyé : poad-sources/<chemin> (reçu : « %s »)." % name[:120])
+    if not OBJECT_RE.match(name) or len(name) > 960 or any(p in ("", ".", "..") for p in parts[1:]):
+        raise Failure("Le paramètre « object » est un objet du Stockage : <bucket>/<chemin> (reçu : « %s »)." % name[:120])
     return name
 
 
@@ -345,9 +346,9 @@ def download_object(name, dest, max_bytes, deadline):
     try:
         resp = _DIRECT.open(request, timeout=120)
     except urllib.error.HTTPError as error:
-        raise Failure("Fichier envoyé « %s » : poad a répondu %d%s." % (name, error.code, " (fichier absent : envoyez-le de nouveau)" if error.code == 404 else "")) from None
+        raise Failure("Objet « %s » : poad a répondu %d%s." % (name, error.code, " (objet absent)" if error.code == 404 else " (refusé : bucket interne, chemin calculé à risque ou étape close)" if error.code in (403, 409) else "")) from None
     except (urllib.error.URLError, OSError) as error:
-        raise Failure("Fichier envoyé « %s » : poad injoignable (%s)." % (name, getattr(error, "reason", error))) from None
+        raise Failure("Objet « %s » : poad injoignable (%s)." % (name, getattr(error, "reason", error))) from None
     try:
         announced = resp.headers.get("Content-Length")
         if announced and announced.isdigit() and int(announced) > max_bytes:

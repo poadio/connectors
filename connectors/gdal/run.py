@@ -130,10 +130,10 @@ def open_source(ctx, kind):
         label = os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in"))
         info("source : fichier %s (%s)" % (label, guard.human(size)))
     elif given[0] == "object":
-        # Fichier envoyé dans les sources du projet (bucket poad-sources), servi par le service flows
+        # Objet du Stockage du projet (<bucket>/<chemin>, ou poad-sources), servi par le service flows
         name = guard.object_path(params.env("GEO_OBJECT"))
         temp = os.path.join(folder, "objet")
-        info("source : fichier envoyé %s" % name)
+        info("source : objet %s" % name)
         guard.download_object(name, temp, ctx.max_bytes, ctx.deadline)
         local = os.path.join(folder, _local_name(os.path.basename(name), temp))
         os.rename(temp, local)

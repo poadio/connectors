@@ -119,15 +119,25 @@ describe.skipIf(!PYTHON)("source-read : origines en flux", () => {
     expect(run.output?.rows).toBe(1);
   });
 
-  test("refus : aucune origine, deux origines, chemin hors de poad-sources, objet absent", async () => {
+  test("object : tout bucket du projet (depots/<chemin>), lu de la même façon", async () => {
+    served.set("/flows/v1/steps/step-9/object", () => new Response("code;valeur\n1;2,5\n"));
+    const run = await source({ object: "depots/u1/mesures.csv", format: "csv", columns: { code: {}, valeur: {} } });
+    expect(run.error).toBeUndefined();
+    expect(run.output?.rows).toBe(1);
+  });
+
+  test("refus : aucune origine, deux origines, nom d'objet à risque, objet absent ou refusé", async () => {
     const columns = { a: {} };
     expect((await source({ format: "json", columns })).error).toStartWith("Rien à lire");
     expect((await source({ url: `${base}/x`, object: "poad-sources/a.json", format: "json", columns })).error).toStartWith("Une seule origine à la fois");
-    expect((await source({ object: "poad-flows/run/x.json", format: "json", columns })).error).toContain("poad-sources/<chemin>");
+    for (const object of ["sans-bucket", "depots/../x.json", "depots/a//b.json", "depots/./a.json", "_poad/x.json", "Depots/a.json"])
+      expect((await source({ object, format: "json", columns })).error).toContain("<bucket>/<chemin>");
+    served.set("/flows/v1/steps/step-9/object", () => new Response("{}", { status: 403 }));
+    expect((await source({ object: "poad-flows/run/x.json", format: "json", columns })).error).toContain("refusé");
     served.delete("/flows/v1/steps/step-9/object");
     const gone = await source({ object: "poad-sources/parti.json", format: "json", columns });
     expect(gone.error).toContain("HTTP 404");
-    expect(gone.error).toContain("envoyez le fichier de nouveau");
+    expect(gone.error).toContain("objet introuvable");
   });
 
   test("load sans credential : échec clair avant toute lecture", async () => {

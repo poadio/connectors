@@ -4,8 +4,9 @@
 #
 # D'où viennent les octets (un seul des trois) :
 #   input   fichier reçu d'une étape précédente (/files/in/<étape>/<nom>) ;
-#   object  objet du bucket système poad-sources (fichier envoyé) : lu en flux
-#           par GET $POAD_STEP_URL/object, avec le jeton de l'étape (flows 0.10+) ;
+#   object  objet du Stockage du projet, « <bucket>/<chemin> » (un bucket du projet, ou poad-sources pour un
+#           fichier envoyé) : lu en flux par GET $POAD_STEP_URL/object, avec le jeton de l'étape (flows 0.10+ pour
+#           poad-sources, 0.12.1+ pour tout bucket ; c'est le service flows qui décide de ce qui est servi) ;
 #   url     adresse http(s), lue en flux (headers : en-têtes sans secret).
 # Un fichier compressé en gzip est reconnu à ses premiers octets et décompressé
 # à la volée.
@@ -569,7 +570,7 @@ class Source:
 
 def _http_failure(what, error):
     if isinstance(error, urllib.error.HTTPError):
-        return Failure("%s : HTTP %d%s." % (what, error.code, " (objet introuvable : envoyez le fichier de nouveau)" if error.code == 404 and what.startswith("Fichier envoyé") else ""))
+        return Failure("%s : HTTP %d%s." % (what, error.code, " (objet introuvable)" if error.code == 404 and what.startswith("Objet") else " (refusé : bucket interne, chemin calculé à risque ou étape close)" if error.code in (403, 409) and what.startswith("Objet") else ""))
     return Failure("%s injoignable : %s." % (what, getattr(error, "reason", error)))
 
 
@@ -628,6 +629,10 @@ def open_public_url(url, headers, timeout):
         raise
 
 
+# Objet du Stockage : <bucket>/<chemin>, bucket d'un projet poad (2 à 63 caractères a-z 0-9 . _ -)
+OBJECT_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,62}/[^\x00-\x1f\x7f\\]+")
+
+
 def open_source():
     given = [name for name in ("SOURCE_INPUT", "SOURCE_OBJECT", "SOURCE_URL") if env(name) is not None]
     if not given:
@@ -641,14 +646,15 @@ def open_source():
         return Source(handle, shown, os.path.getsize(path), handle.close, path)
     if given[0] == "SOURCE_OBJECT":
         name = env("SOURCE_OBJECT").strip()
-        if not re.fullmatch(r"poad-sources/[^\0]+", name) or ".." in name.split("/"):
-            raise Failure("Le paramètre « object » est le chemin d'un fichier envoyé : poad-sources/<chemin> (reçu : « %s »)." % name)
+        parts = name.split("/")
+        if not OBJECT_RE.fullmatch(name) or len(name) > 960 or any(p in ("", ".", "..") for p in parts[1:]):
+            raise Failure("Le paramètre « object » est un objet du Stockage : <bucket>/<chemin> (reçu : « %s »)." % name[:120])
         base, token = _step_url()
         request = urllib.request.Request(base + "/object", headers={"Authorization": "Bearer " + token})
         try:
             response = _DIRECT.open(request, timeout=READ_TIMEOUT)
         except (urllib.error.URLError, OSError) as error:
-            raise _http_failure("Fichier envoyé « %s »" % name, error) from None
+            raise _http_failure("Objet « %s »" % name, error) from None
         size = response.headers.get("Content-Length")
         return Source(response, name, int(size) if size and size.isdigit() else None, response.close)
     url = env("SOURCE_URL").strip()
