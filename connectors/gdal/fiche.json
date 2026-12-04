@@ -1,6 +1,6 @@
 {
   "id": "gdal",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": "GDAL (données géographiques)",
   "description": "Convertit, reprojette et décrit des données géographiques avec GDAL : vecteur vers un fichier (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou une table PostGIS du projet, raster vers GeoTIFF ou COG, et description (couches, champs, SRS, emprise) rendue dans la sortie de l'étape.",
   "category": "geo",
@@ -41,11 +41,11 @@
     },
     {
       "key": "object",
-      "label": "Fichier envoyé",
+      "label": "Objet du Stockage",
       "type": "text",
       "env": "GEO_OBJECT",
-      "help": "Fichier envoyé dans les sources du projet (console, poad source import) : poad-sources/<chemin>. Lu par l'étape auprès de poad (GET …/object, jeton de l'étape), jamais par la sortie. Une seule source : input, object, url ou source_table.",
-      "placeholder": "poad-sources/communes/communes.zip"
+      "help": "Objet du Stockage du projet : <bucket>/<chemin>. Le bucket est écrit tel quel (c'est l'autorisation donnée à l'étape) ; le chemin peut être calculé, par exemple depots/{{ trigger.record.name }}. poad-sources/<chemin> pour un fichier envoyé dans les sources. Lu par l'étape auprès de poad (GET …/object, jeton de l'étape), jamais par la sortie. Une seule source : input, object, url ou source_table.",
+      "placeholder": "depots/{{ trigger.record.name }}"
     },
     {
       "key": "url",

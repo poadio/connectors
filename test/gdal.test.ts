@@ -258,10 +258,12 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     expect(r.exit).toBe(0);
     expect(objectCalls).toEqual(["Bearer jeton-de-test"]);
     expect(r.result.output.info.layers[0].features).toBe(2);
-    expect(r.log).toContain("fichier envoyé poad-sources/reperes/reperes.zip");
+    expect(r.log).toContain("objet poad-sources/reperes/reperes.zip");
+    const other = await step({ GEO_OPERATION: "info", GEO_OBJECT: "depots/u1/reperes.zip" });
+    expect(other.exit).toBe(0);
     const bad = await step({ GEO_OPERATION: "info", GEO_OBJECT: "poad-sources/../x" });
     expect(bad.exit).toBe(1);
-    expect(bad.result.error.message).toMatch(/poad-sources\/<chemin>/);
+    expect(bad.result.error.message).toMatch(/<bucket>\/<chemin>/);
   }, 60_000);
 
   test("GDAL ne sort pas sur le réseau, même par /vsicurl/", async () => {
