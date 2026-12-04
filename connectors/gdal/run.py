@@ -171,6 +171,10 @@ def list_layers(ctx, src):
     except Failure as failure:
         if src["pg"] and "fetch requested layer" in str(failure):
             raise Failure("Table %s introuvable dans la base du projet (ou sans droit de lecture)." % src["label"]) from None
+        if src["layer"] and "fetch requested layer" in str(failure):
+            # Couche demandée absente : le dire avec les couches de la source, plutôt que l'erreur brute d'ogrinfo
+            names = [l["name"] for l in list_layers(ctx, dict(src, layer=None))]
+            raise Failure("Couche « %s » introuvable. Couches de la source : %s." % (params.short(src["layer"]), archive.listing(names))) from None
         raise
     doc = parse_json(raw, "ogrinfo")
     layers = [{"name": l.get("name"), "geometry_type": ((l.get("geometryFields") or [{}])[0] or {}).get("type")} for l in doc.get("layers") or []]
