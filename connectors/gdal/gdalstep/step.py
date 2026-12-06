@@ -16,7 +16,21 @@ import urllib.request
 
 
 class Failure(Exception):
-    """Échec attendu : son message, lisible, est rendu tel quel à poad."""
+    """Échec attendu : son message, lisible, est rendu à poad avec un code stable (errors.CODES). `detail` : le message
+    brut de GDAL d'où il vient, pour la ligne debug du développeur."""
+
+    def __init__(self, message, code=None, detail=None):
+        super().__init__(message)
+        self.code = code
+        self.detail = detail
+
+
+class GdalFailure(Failure):
+    """Échec d'un outil GDAL : son message est le message BRUT (« ogr2ogr a échoué : ERROR 4: `/work/…' … »), que
+    run.py peut encore tester ; il est expliqué (errors.explain) seulement au moment d'être rendu."""
+
+    def __init__(self, raw):
+        super().__init__(raw, None, raw)
 
 
 # Ce qui ne doit jamais sortir de l'étape, même recopié par GDAL ou par une erreur : mêmes familles que
@@ -46,6 +60,13 @@ def mask(text):
 def _line(text):
     text = mask(text).replace("\r", " ").replace("\n", " ")
     return text if len(text) <= MAX_LINE else text[:MAX_LINE] + "…[tronqué]"
+
+
+def debug(text):
+    """Détail pour le développeur. L'exécuteur relaie stdout au niveau info et stderr au niveau warn : la ligne va sur
+    stdout, marquée « [debug] » (le niveau debug du puits quand l'engine saura lire ce marqueur)."""
+    sys.stdout.write("[debug] " + _line(text) + "\n")
+    sys.stdout.flush()
 
 
 def info(text):
@@ -109,11 +130,12 @@ def send_file(path, name):
         _send("PUT", "/files/" + name, handle, "application/octet-stream", os.path.getsize(path))
 
 
-def report_failure(message):
+def report_failure(message, code="step"):
+    """Ligne d'erreur visible (warn) et résultat { error: { message, code } } : message déjà nettoyé, code stable."""
     message = mask(message)
-    warn("erreur : " + message)
+    warn("erreur code=%s : %s" % (code, message))
     try:
-        body = json.dumps({"error": {"message": message}}, ensure_ascii=False).encode("utf-8")
+        body = json.dumps({"error": {"message": message, "code": code}}, ensure_ascii=False).encode("utf-8")
         _send("POST", "/result", body, "application/json")
     except SendError as error:
         warn("poad-step: " + str(error))

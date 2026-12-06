@@ -172,6 +172,77 @@ print(json.dumps(out))`);
   });
 });
 
+// --- Erreurs lisibles (gdal 1.2.1) : messages bruts réels de GDAL 3.13.3 (image de la fiche) en entrée -------------
+
+/** errors.explain sur des messages bruts, avec des alias (chemin interne → nom connu) ; rend [[code, message], …] */
+const explain = (raws: string[], aliases: [string, string][] = []) =>
+  py(`from gdalstep import errors\nfor a, b in ${JSON.stringify(aliases)}:\n    errors.alias(a, b)\nprint(json.dumps([list(errors.explain(r)) for r in json.loads(os.environ["RAWS"])]))`, { RAWS: JSON.stringify(raws) });
+
+describe.skipIf(!PYTHON)("gdal : erreurs lisibles", () => {
+  const W = "/work/gdal-prkglly2/src";
+  test("faux.zip (retour murex) : archive illisible, nom de l'objet, sans chemin interne ni conseil « Changing the filename »", async () => {
+    const raw = `gdalinfo a échoué : ERROR 4: \`${W}/faux.zip' not recognized as being in a supported file format. Changing the filename to /vsizip/${W}/faux.zip may help it to be recognized.`;
+    const [[code, message]] = await explain([raw], [[`${W}/faux.zip`, "depots/u1/faux.zip"]]);
+    expect(code).toBe("archive");
+    expect(message).toBe("Archive illisible : « depots/u1/faux.zip » n'est pas une archive ZIP valide (fichier abîmé, incomplet, vide, ou d'un autre format renommé).");
+    // Sans alias déclaré : le nom du fichier seul, jamais /work
+    const [[code2, bare]] = await explain([raw]);
+    expect(code2).toBe("archive");
+    expect(bare).toContain("« faux.zip »");
+    for (const m of [message, bare]) expect(m).not.toMatch(/\/work|\/vsi|Changing the filename|ERROR/);
+  });
+  test("format non reconnu, vecteur ou raster", async () => {
+    const r = await explain([
+      `ogrinfo a échoué : ERROR 4: \`${W}/casse.geojson' not recognized as being in a supported file format.`,
+      `gdal_translate a échoué : ERROR 4: \`${W}/pts.geojson' not recognized as being in a supported file format.`,
+    ], [[`${W}/casse.geojson`, "telecharger/casse.geojson"]]);
+    expect(r[0]).toEqual(["format", expect.stringMatching(/^Format non reconnu : « telecharger\/casse\.geojson » n'est pas un fichier géographique lisible par l'étape \(formats lus : Shapefile, GeoPackage/)]);
+    expect(r[1]).toEqual(["format", expect.stringMatching(/^Format non reconnu : « pts\.geojson » n'est pas un raster lisible/)]);
+  });
+  test("système de coordonnées inconnu", async () => {
+    const r = await explain([
+      "ogr2ogr a échoué : ERROR 1: PROJ: internal_proj_create_from_database: crs not found: EPSG:999999; ERROR 1: Failed to process SRS definition: EPSG:999999",
+      "ogr2ogr a échoué : ERROR 1: PROJ: internal_proj_create_from_database: crs not found: IGNF:NIMPORTE; ERROR 1: Failed to process SRS definition: IGNF:NIMPORTE",
+    ]);
+    expect(r[0]).toEqual(["crs", "Système de coordonnées inconnu : EPSG:999999. Donnez un code connu, par exemple EPSG:2154 (Lambert 93) ou EPSG:4326 (WGS 84)."]);
+    expect(r[1][0]).toBe("crs");
+    expect(r[1][1]).toContain("IGNF:NIMPORTE");
+  });
+  test("géométrie incompatible : FlatGeobuf, Shapefile", async () => {
+    const r = await explain([
+      "ogr2ogr a échoué : ERROR 1: ICreateFeature: Mismatched geometry type. Feature geometry type is Polygon, expected layer geometry type is Point; ERROR 1: Unable to write feature 0 from layer poly.; ERROR 1: Terminating translation prematurely after failed",
+      "ogr2ogr a échoué : ERROR 1: Attempt to write non-point (POLYGON) geometry to point shapefile.; ERROR 1: Unable to write feature 0 from layer poly.; ERROR 1: Terminating translation prematurely after failed",
+    ]);
+    expect(r[0]).toEqual(["geometry", "Géométrie incompatible : un objet de type polygone ne va pas dans une couche de type point. Choisissez « geometry_type » (auto, keep, ou le type voulu)."]);
+    expect(r[1]).toEqual(["geometry", "Géométrie incompatible : un objet de type polygone ne va pas dans un Shapefile de type point. Choisissez « geometry_type » (auto, keep, ou le type voulu)."]);
+  });
+  test("fichier introuvable : .shx absent d'un Shapefile zippé (sans « Set SHAPE_RESTORE_SHX… »), fichier, /vsigzip/", async () => {
+    const r = await explain([
+      `ogrinfo a échoué : ERROR 4: Unable to open /vsizip/${W}/sansshx.zip/communes.shx or /vsizip/${W}/sansshx.zip/communes.SHX. Set SHAPE_RESTORE_SHX config option to YES to restore or create it.`,
+      `ogrinfo a échoué : ERROR 4: ${W}/absent.gpkg: No such file or directory`,
+      `gdalinfo a échoué : ERROR 4: \`/vsigzip/${W}/b.tif.gz' does not exist in the file system, and is not recognized as a supported dataset name.`,
+    ], [[`${W}/sansshx.zip`, "envoi/communes.zip"]]);
+    expect(r[0]).toEqual(["not_found", "Shapefile incomplet : « envoi/communes.zip/communes.shx » est introuvable (un Shapefile a besoin de ses fichiers .shp, .shx et .dbf)."]);
+    expect(r[1]).toEqual(["not_found", "Fichier introuvable : « absent.gpkg »."]);
+    expect(r[2]).toEqual(["not_found", "Fichier introuvable : « b.tif.gz »."]);
+  });
+  test("couche absente ; le reste garde le message de GDAL, nettoyé (adresse sans query string, sans conseil)", async () => {
+    const r = await explain([
+      "ogrinfo a échoué : ERROR 1: Couldn't fetch requested layer absente.",
+      "ogr2ogr a échoué : ERROR 1: Cannot write to /vsicurl/https://depot.example.org/c/a.gpkg?X-Amz-Signature=abc123&X-Amz-Credential=AKIA: read-only file system. You may want to use -skipfailures.",
+    ], [["/work/gdal-x/out/a.gpkg", "a.gpkg"]]);
+    expect(r[0]).toEqual(["layer_missing", "Couche « absente » introuvable dans la source."]);
+    expect(r[1]).toEqual(["gdal", "GDAL : Cannot write to https://depot.example.org/c/a.gpkg: read-only file system."]);
+  });
+  test("ligne debug : message brut avec le chemin interne, sans query string ni secret", async () => {
+    const r = await py(`from gdalstep import errors\nprint(json.dumps(errors.detail(os.environ["RAW"])))`, {
+      RAW: "ogr2ogr a échoué : ERROR 1: /vsicurl/https://depot.example.org/a.zip?X-Amz-Signature=abc123 password=motdepasse /work/gdal-x/src/a.zip",
+      PGPASSWORD: "motdepasse",
+    });
+    expect(r).toBe("ogr2ogr a échoué : ERROR 1: /vsicurl/https://depot.example.org/a.zip password=*** /work/gdal-x/src/a.zip");
+  });
+});
+
 // --- Le vrai script dans l'image de la fiche ---------------------------------------------------------------------
 
 const DOCKER = Bun.which("docker") && Bun.spawnSync(["docker", "image", "inspect", IMAGE]).exitCode === 0;
@@ -303,6 +374,21 @@ describe.skipIf(!DOCKER)("gdal : dans l'image GDAL", () => {
     const p = Bun.spawnSync(["docker", "run", "--rm", "-v", `${DIR}:/c:ro`, IMAGE, "python3", "-I", "-c",
       "import sys,subprocess;sys.path.insert(0,'/c');from gdalstep import tools;r=subprocess.run(['ogrinfo','-so','/vsicurl/https://raw.githubusercontent.com/OSGeo/gdal/master/autotest/ogr/data/poly.shp'],env=tools.hardened_env(),capture_output=True,timeout=60);print(r.returncode)"]);
     expect(p.stdout.toString().trim()).toBe("1");
+  }, 90_000);
+
+  test("faux.zip : erreur lisible et code rendus à poad, message brut sur une ligne debug", async () => {
+    Bun.write(join(work, "in", "prep", "faux.zip"), "ceci n'est pas une archive\n");
+    await Bun.sleep(50);
+    const r = await step({ GEO_OPERATION: "info", GEO_INPUT: "prep/faux.zip" });
+    expect(r.exit).toBe(1);
+    expect(r.result.error).toEqual({ code: "archive", message: "Archive illisible : « prep/faux.zip » n'est pas une archive ZIP valide (fichier abîmé, incomplet, vide, ou d'un autre format renommé)." });
+    expect(r.log).toContain("erreur code=archive : Archive illisible : « prep/faux.zip »");
+    expect(r.log).toMatch(/\[debug\] gdal brut \(code=archive\) : gdalinfo a échoué : ERROR 4: `\/work\/gdal-[^/]+\/src\/faux\.zip' not recognized/);
+    const sansZip = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/faux.zip", GEO_FORMAT: "gpkg", GEO_T_SRS: "EPSG:999999" });
+    expect(sansZip.result.error.code).toBe("archive");
+    const crs = await step({ GEO_OPERATION: "convert", GEO_INPUT: "prep/reperes.zip", GEO_FORMAT: "gpkg", GEO_T_SRS: "EPSG:999999" });
+    expect(crs.result.error).toEqual({ code: "crs", message: expect.stringMatching(/^Système de coordonnées inconnu : EPSG:999999\./) });
+    expect(crs.files).toEqual([]);
   }, 90_000);
 
   test("paramètre invalide : échec clair rendu à poad, aucun fichier", async () => {

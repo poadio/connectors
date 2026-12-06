@@ -34,9 +34,9 @@ import urllib.parse
 # Les modules sont à côté du script (python3 -I n'ajoute pas son dossier au chemin des modules)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from gdalstep import archive, guard, params, summary, tools  # noqa: E402
+from gdalstep import archive, errors, guard, params, summary, tools  # noqa: E402
 from gdalstep.params import Failure  # noqa: E402
-from gdalstep.step import SendError, info, report_failure, send_file, send_output, warn  # noqa: E402
+from gdalstep.step import GdalFailure, SendError, debug, info, report_failure, send_file, send_output, warn  # noqa: E402
 
 STEP_FILE_MAX = 64 << 20  # taille maximale d'un fichier d'étape (exécuteur : MAX_EXCHANGE_FILE_BYTES)
 MAX_FSIZE = 8 << 30
@@ -130,6 +130,7 @@ def open_source(ctx, kind):
         local = os.path.join(folder, _local_name(os.path.basename(path), path))
         os.symlink(path, local)
         label = os.path.relpath(path, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in"))
+        errors.alias(path, label)
         info("source : fichier %s (%s)" % (label, guard.human(size)))
     elif given[0] == "object":
         # Objet du Stockage du projet (<bucket>/<chemin>, ou poad-sources), servi par le service flows
@@ -148,6 +149,8 @@ def open_source(ctx, kind):
         local = os.path.join(folder, _local_name(urllib.parse.urlsplit(final).path, temp))
         os.rename(temp, local)
         label = guard.shown_url(final)
+    # Dans un message d'erreur, le fichier se nomme comme l'utilisateur le connaît (fichier, objet, adresse)
+    errors.alias(local, label)
     path, how = archive.gdal_path(local, kind, inner)
     if how:
         info("lecture : %s" % how)
@@ -170,11 +173,11 @@ def list_layers(ctx, src):
         raw = ctx.run(argv, with_pg=src["pg"], capture=True, quiet=True)
     except Failure as failure:
         if src["pg"] and "fetch requested layer" in str(failure):
-            raise Failure("Table %s introuvable dans la base du projet (ou sans droit de lecture)." % src["label"]) from None
+            raise Failure("Table %s introuvable dans la base du projet (ou sans droit de lecture)." % src["label"], "not_found", failure.detail) from None
         if src["layer"] and "fetch requested layer" in str(failure):
             # Couche demandée absente : le dire avec les couches de la source, plutôt que l'erreur brute d'ogrinfo
             names = [l["name"] for l in list_layers(ctx, dict(src, layer=None))]
-            raise Failure("Couche « %s » introuvable. Couches de la source : %s." % (params.short(src["layer"]), archive.listing(names))) from None
+            raise Failure("Couche « %s » introuvable. Couches de la source : %s." % (params.short(src["layer"]), archive.listing(names)), "layer_missing", failure.detail) from None
         raise
     doc = parse_json(raw, "ogrinfo")
     layers = [{"name": l.get("name"), "geometry_type": ((l.get("geometryFields") or [{}])[0] or {}).get("type")} for l in doc.get("layers") or []]
@@ -191,13 +194,13 @@ def parse_json(raw, tool):
 def check_layer(src, layers):
     if src["pg"]:
         if not layers:
-            raise Failure("Table %s introuvable dans la base du projet (ou sans droit de lecture)." % src["label"])
+            raise Failure("Table %s introuvable dans la base du projet (ou sans droit de lecture)." % src["label"], "not_found")
         return
     names = [l["name"] for l in layers]
     if src["layer"] is not None and src["layer"] not in names:
-        raise Failure("Couche « %s » introuvable. Couches de la source : %s." % (params.short(src["layer"]), archive.listing(names)))
+        raise Failure("Couche « %s » introuvable. Couches de la source : %s." % (params.short(src["layer"]), archive.listing(names)), "layer_missing")
     if not layers:
-        raise Failure("La source ne contient aucune couche vecteur lisible.")
+        raise Failure("La source ne contient aucune couche vecteur lisible.", "no_layer")
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +218,7 @@ def destination_file(ctx, name, ext, fallback):
     if os.path.lexists(path):
         os.remove(path)
     ctx.partial.append(path)
+    errors.alias(path, out_name)
     return out_name, path, deposit
 
 
@@ -307,7 +311,7 @@ def op_convert(ctx):
             ctx.run(argv, with_pg=True)
         except Failure as failure:
             if mode == "create" and "already exists" in str(failure):
-                raise Failure("La table %s.%s existe déjà : choisissez mode overwrite (la remplacer) ou append (ajouter). (%s)" % (schema, table, failure)) from None
+                raise Failure("La table %s.%s existe déjà : choisissez mode overwrite (la remplacer) ou append (ajouter)." % (schema, table), "gdal", failure.detail) from None
             raise
         doc = parse_json(ctx.run(["ogrinfo", "-json", "-so", "-ro", "PG:", "%s.%s" % (schema, table)], with_pg=True, capture=True, quiet=True), "ogrinfo")
         result = summary.vector(doc)
@@ -335,6 +339,7 @@ def op_convert(ctx):
             if fmt_name != "gpkg":
                 raise Failure("« append_to » ajoute une couche à un GeoPackage : choisissez format gpkg (reçu : %s)." % fmt_name)
             base = params.input_path(append_to)
+            errors.alias(base, os.path.relpath(base, os.path.realpath(os.environ.get("POAD_FILES_IN") or "/files/in")))
             if not base.lower().endswith(".gpkg"):
                 raise Failure("« append_to » doit nommer un GeoPackage (.gpkg) d'une étape précédente (reçu : %s)." % params.short(append_to))
             fallback = os.path.basename(base)[: -len(".gpkg")]
@@ -362,7 +367,7 @@ def op_convert(ctx):
         info("destination : fichier %s (%s%s)" % (name, fmt["driver"], ", couche %s" % layer_name if layer_name else ""))
         ctx.run(argv, with_pg=src["pg"])
         if not os.path.exists(path):
-            raise Failure("ogr2ogr n'a produit aucun fichier (source vide après filtre ?).")
+            raise Failure("ogr2ogr n'a produit aucun fichier (source vide après filtre ?).", "no_layer")
         read_back = path if not name.lower().endswith(".zip") else "/vsizip/" + path
         doc = parse_json(ctx.run(["ogrinfo", "-json", "-so", "-al", "-ro", "-if", fmt["driver"], read_back], capture=True, quiet=True), "ogrinfo")
         result = summary.vector(doc)
@@ -418,6 +423,7 @@ def op_raster(ctx):
     drivers = src["drivers"]
     if t_srs or s_srs or box or res:
         warped = os.path.join(ctx.work, "tmp", "reprojete.tif")
+        errors.alias(warped, "le raster reprojeté (fichier intermédiaire)")
         argv = ["gdalwarp", "-overwrite", "-of", "GTiff", "-co", "TILED=YES", "-co", "BIGTIFF=IF_SAFER", "-wm", "256", "-r", resampling] + if_args(drivers)
         if s_srs:
             argv += ["-s_srs", s_srs]
@@ -544,6 +550,18 @@ def precheck(operation):
         params.choice("info_kind", "GEO_INFO_KIND", params.INFO_KINDS, "auto")
 
 
+def fail(failure):
+    """Rend un échec : à l'utilisateur, un message lisible et un code stable (ligne d'erreur warn et résultat) ; au
+    développeur, le message brut de GDAL sur une ligne debug (chemins internes, sans query string ni secret)."""
+    if isinstance(failure, GdalFailure):
+        code, message = errors.explain(str(failure))
+    else:
+        code, message = errors.own(str(failure), failure.code)
+    if failure.detail:
+        debug("gdal brut (code=%s) : %s" % (code, errors.detail(failure.detail)))
+    report_failure(message, code)
+
+
 def main():
     ctx = None
     failed = True
@@ -561,7 +579,7 @@ def main():
         info("terminé en %.1f s" % result["duration_s"])
         return 0
     except Failure as failure:
-        report_failure(str(failure))
+        fail(failure)
         return 1
     except SendError as error:
         warn("poad-step: " + str(error))

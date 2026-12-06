@@ -267,7 +267,7 @@ def input_path(text):
             for name in sorted(names):
                 available.append(os.path.relpath(os.path.join(folder, name), root))
         hint = (" Fichiers reçus : %s." % ", ".join(sorted(available)[:20])) if available else " Aucun fichier reçu : l'étape qui le produit doit être placée avant celle-ci."
-        raise Failure("Fichier introuvable : « %s »." % short(relative) + hint)
+        raise Failure("Fichier introuvable : « %s »." % short(relative) + hint, "not_found")
     return path
 
 
