@@ -12,6 +12,7 @@ lib/poad-step.sh             aide shell commune, montée dans chaque conteneur
 schema/*.schema.json         schémas JSON (2020-12) des trois sortes de fichiers
 scripts/validate.ts          validation de tout le catalogue
 scripts/build-index.ts       produit dist/catalog.json
+scripts/versions.ts          majeures gardées, compatibilité avec la dernière publication
 test/catalog.test.ts         tests
 ```
 
@@ -21,10 +22,22 @@ test/catalog.test.ts         tests
 bun install
 bun run validate   # vérifie tout le catalogue, liste chaque erreur avec son fichier, sort en 1 s'il y en a
 bun test           # tests du validateur, de l'index et de lib/poad-step.sh
-bun run build      # écrit dist/catalog.json
+bun run build      # écrit dist/catalog.json (lit le catalogue publié précédent, voir « Versions et publication »)
+POAD_CONNECTORS_PREVIOUS=none bun run build              # hors ligne, sans catalogue précédent
+POAD_CONNECTORS_PREVIOUS=chemin/catalog.json bun run build   # avec un catalogue publié précis
 ```
 
-`dist/catalog.json` réunit tout le catalogue en un fichier : `{ version, categories, credentials, connectors, lib }`. Chaque connecteur est sa fiche, plus `scriptContent` (le texte du script) quand elle en déclare un, et `modulesContent` (`{ chemin: texte }`) pour ses modules ; `lib` contient `poad-step.sh`. Les catégories sont triées par `order`, les identifiants par `type`, les connecteurs par `id`, et le fichier ne porte aucun horodatage : deux constructions du même dépôt sont identiques à l'octet près.
+`dist/catalog.json` réunit tout le catalogue en un fichier : `{ version, schema_version, categories, credentials, connectors, lib }` (`schema_version` : 1, le `schema` annoncé par le permalink de poad). Chaque connecteur est sa fiche, plus `scriptContent` (le texte du script) quand elle en déclare un, et `modulesContent` (`{ chemin: texte }`) pour ses modules ; `lib` contient `poad-step.sh`. Les catégories sont triées par `order`, les identifiants par `type`, les connecteurs par `id` puis par version, et le fichier ne porte aucun horodatage : deux constructions du même dépôt sont identiques à l'octet près.
+
+## Versions et publication
+
+Une étape de flow nomme `id@x.y.z`. Le moteur prend la plus récente version **de la même majeure** : `http-request@1.0.0` tourne avec la dernière 1.x publiée.
+
+- **Toutes les majeures restent publiées.** Les sources n'ont qu'une fiche par connecteur. Quand une fiche passe en 2.0.0, la construction reprend la dernière 1.x du catalogue publié précédent, qui reste donc dans `dist/catalog.json` à côté de la 2.0.0, avec son script et ses modules. Les flows qui nomment une 1.x ne changent pas.
+- **Compatibilité dans une majeure.** Comparée à la dernière publication de la même majeure, une fiche est refusée si elle retire un paramètre, change le type d'un paramètre, ajoute un paramètre obligatoire sans défaut (ou rend obligatoire sans défaut un paramètre existant), ou fait reculer sa version. Dans tous ces cas, il faut monter la majeure. Ajouter un paramètre facultatif, changer un libellé, une aide ou une image se fait en mineure ou en correctif.
+- **Catalogue publié précédent** : `POAD_CONNECTORS_PREVIOUS=<fichier>` (ce que fait la CI, à partir de la branche `publication`), `POAD_CONNECTORS_PREVIOUS=none` (aucun), sinon `latest.json` puis `<commit>/catalog.json` de la branche `publication` sur GitHub, sha256 vérifié. Sans publication encore : rien à reprendre.
+- **Publication (CI)** : à chaque poussée verte sur `main`, le job `publish` dépose `dist/catalog.json` sur la branche `publication`, sous `<commit>/catalog.json`, et y écrit `latest.json` = `{ commit, sha256, schema, built_at }`. Le job n'utilise que le `GITHUB_TOKEN` (`contents: write`), sans autre secret. Il ajoute un commit à chaque fois, sans jamais forcer la poussée, et les publications passent une à la fois (`concurrency`).
+- **Côté poad** : le permalink de poad (`poadio/permalink`, `poad.json` › `catalogs.flows` = `{ schema, commit, sha256, min_engine }`) désigne la publication que les engines prennent. Le service flows la relit toutes les heures par la sortie de l'engine, la vérifie (sha256, schéma, `min_engine`) et la range dans `_poad.catalogs`. Un composant déjà utilisé par un flow garde son image, son script, ses modules, sa bibliothèque, son identifiant et sa connexion jusqu'à l'accord du projet (épinglage). Voir `docs/flows-catalog.md` de l'engine.
 
 ## Connecteurs fournis
 
