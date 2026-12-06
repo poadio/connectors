@@ -346,7 +346,7 @@ def download_object(name, dest, max_bytes, deadline):
     try:
         resp = _DIRECT.open(request, timeout=120)
     except urllib.error.HTTPError as error:
-        raise Failure("Objet « %s » : poad a répondu %d%s." % (name, error.code, " (objet absent)" if error.code == 404 else " (refusé : bucket interne, chemin calculé à risque ou étape close)" if error.code in (403, 409) else "")) from None
+        raise Failure("Objet « %s » : poad a répondu %d%s." % (name, error.code, " (objet absent)" if error.code == 404 else " (refusé : bucket interne, chemin calculé à risque ou étape close)" if error.code in (403, 409) else ""), "not_found" if error.code == 404 else None) from None
     except (urllib.error.URLError, OSError) as error:
         raise Failure("Objet « %s » : poad injoignable (%s)." % (name, getattr(error, "reason", error))) from None
     try:

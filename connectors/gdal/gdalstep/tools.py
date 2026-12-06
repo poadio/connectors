@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 
-from .step import Failure, info, mask, warn
+from .step import Failure, GdalFailure, info, mask, warn
 
 MAX_RELAYED = 300
 LIMIT_SECONDS = [0]  # max_seconds de l'étape, pour les messages
@@ -199,7 +199,7 @@ def run(argv, deadline, messages, with_pg=False, capture=False, fsize=None, quie
         raise Failure("%s arrêté : un fichier écrit dépasse la place permise (%d Mio)." % (tool, (fsize or 0) >> 20))
     if code != 0:
         last = "; ".join(e[:400] for e in messages.errors[-3:]) or "code de sortie %d" % code
-        raise Failure("%s a échoué : %s" % (tool, last))
+        raise GdalFailure("%s a échoué : %s" % (tool, last))
     if overflow[0]:
         raise Failure("%s : sortie trop longue (plus de %d Mio)." % (tool, MAX_CAPTURE >> 20))
     if not quiet:

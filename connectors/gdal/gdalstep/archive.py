@@ -7,6 +7,7 @@ import os
 import re
 import zipfile
 
+from . import errors
 from .step import Failure
 from .params import short
 
@@ -31,26 +32,29 @@ def magic(path):
 
 def check_zip(path):
     """Répertoire central lu et jugé ; rend la liste des noms de fichiers. Failure si l'archive est piégée."""
+    shown = errors.strip_paths(path)
     try:
         archive = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError) as error:
-        raise Failure("Archive ZIP illisible : %s." % error) from None
+        raise Failure("Archive illisible : « %s » n'est pas une archive ZIP valide (fichier abîmé, incomplet, ou d'un autre format renommé)." % shown, "archive", "zipfile : %s : %s" % (path, error)) from None
     with archive:
         infos = archive.infolist()
         if len(infos) > MAX_ENTRIES:
-            raise Failure("Archive refusée : %d entrées, %d au plus." % (len(infos), MAX_ENTRIES))
+            raise Failure("Archive refusée : %d entrées, %d au plus." % (len(infos), MAX_ENTRIES), "archive")
         total = 0
         names = []
         for item in infos:
             if item.flag_bits & 0x1:
-                raise Failure("Archive refusée : l'entrée « %s » est chiffrée." % short(item.filename))
+                raise Failure("Archive refusée : l'entrée « %s » est chiffrée." % short(item.filename), "archive")
             total += item.file_size
             if item.compress_size and item.file_size / item.compress_size > MAX_RATIO and item.file_size > (1 << 20):
-                raise Failure("Archive refusée : l'entrée « %s » se décompresse %d fois (bombe de décompression probable, %d au plus)." % (short(item.filename), item.file_size // item.compress_size, MAX_RATIO))
+                raise Failure("Archive refusée : l'entrée « %s » se décompresse %d fois (bombe de décompression probable, %d au plus)." % (short(item.filename), item.file_size // item.compress_size, MAX_RATIO), "archive")
             if not item.is_dir():
                 names.append(item.filename)
         if total > MAX_TOTAL:
-            raise Failure("Archive refusée : %d Mio décompressés, %d Mio au plus." % (total >> 20, MAX_TOTAL >> 20))
+            raise Failure("Archive refusée : %d Mio décompressés, %d Mio au plus." % (total >> 20, MAX_TOTAL >> 20), "archive")
+    if not names:
+        raise Failure("Archive vide : « %s » ne contient aucun fichier." % shown, "archive")
     return names
 
 
@@ -67,7 +71,7 @@ def pick(names, inner, kind):
     if inner is not None:
         inner = _safe_inner(inner)
         if inner not in names and not any(n.startswith(inner + "/") for n in names):
-            raise Failure("« %s » n'est pas dans l'archive. Contenu : %s." % (short(inner), listing(names)))
+            raise Failure("« %s » n'est pas dans l'archive. Contenu : %s." % (short(inner), listing(names)), "not_found")
         return inner
     exts = RASTER_EXT if kind == "raster" else VECTOR_EXT
     found = [n for n in names if n.lower().endswith(exts) and not os.path.basename(n).startswith(("._", "."))]
@@ -76,7 +80,7 @@ def pick(names, inner, kind):
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
-        raise Failure("Aucun jeu de données reconnu dans l'archive (%s). Contenu : %s." % (", ".join(exts), listing(names)))
+        raise Failure("Aucune couche lisible : l'archive ne contient aucun jeu de données reconnu (%s). Contenu : %s." % (", ".join(exts), listing(names)), "no_layer")
     raise Failure("L'archive contient plusieurs jeux de données : précisez « inner_path » parmi %s." % listing(candidates))
 
 
