@@ -525,6 +525,10 @@ def precheck(operation):
             params.choice("mode", "GEO_MODE", params.MODES, "create")
             require_pg("Une destination « table »")
             for key, var in (("layer_name", "GEO_LAYER_NAME"), ("append_to", "GEO_APPEND_TO"), ("layer_mode", "GEO_LAYER_MODE")):
+                # layer_mode = create : ancienne valeur par défaut de la fiche (jusqu'à 1.2.1), posée par l'engine
+                # même quand le paramètre ne s'affiche pas (destination table) ; sans effet, donc acceptée
+                if key == "layer_mode" and (params.env(var) or "").strip() == "create":
+                    continue
                 if params.env(var) is not None:
                     raise Failure("« %s » ne sert qu'avec une destination fichier (vers une table, la couche est « table »)." % key)
         else:
