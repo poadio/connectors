@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   catalog:
     runs-on: ubuntu-latest
@@ -15,3 +18,68 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run validate
       - run: bun test
+      - run: bun run typecheck
+      # Catalogue publié précédent, tiré de la branche publication (pas du CDN de raw.githubusercontent, qui peut
+      # être en retard) : la construction garde ses anciennes majeures et refuse une fiche qui casse sa majeure.
+      - name: Catalogue publié précédent
+        run: |
+          if git fetch --depth=1 origin publication:refs/remotes/origin/publication 2>/dev/null; then
+            commit=$(git show origin/publication:latest.json | jq -r .commit)
+            expected=$(git show origin/publication:latest.json | jq -r .sha256)
+            git show "origin/publication:$commit/catalog.json" > "$RUNNER_TEMP/previous.json"
+            actual=$(sha256sum "$RUNNER_TEMP/previous.json" | cut -d' ' -f1)
+            if [ "$actual" != "$expected" ]; then echo "publication/$commit/catalog.json : sha256 différent de latest.json"; exit 1; fi
+            echo "POAD_CONNECTORS_PREVIOUS=$RUNNER_TEMP/previous.json" >> "$GITHUB_ENV"
+          else
+            echo "Aucune publication encore : première construction."
+            echo "POAD_CONNECTORS_PREVIOUS=none" >> "$GITHUB_ENV"
+          fi
+      - run: bun run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: dist/catalog.json
+
+  # À chaque poussée verte sur main : dist/catalog.json déposé sur la branche publication, sous <commit>/catalog.json,
+  # et latest.json = { commit, sha256, schema, built_at }. Avec le GITHUB_TOKEN seul ; jamais de force-push.
+  publish:
+    needs: catalog
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: ${{ runner.temp }}/catalog
+      - name: Publier sur la branche publication
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          dir="$RUNNER_TEMP/publication"
+          if git fetch origin publication 2>/dev/null; then
+            git worktree add "$dir" FETCH_HEAD
+            git -C "$dir" checkout -B publication
+          else
+            git worktree add --detach "$dir"
+            git -C "$dir" checkout --orphan publication
+            git -C "$dir" rm -rqf .
+          fi
+          mkdir -p "$dir/$COMMIT"
+          cp "$RUNNER_TEMP/catalog/catalog.json" "$dir/$COMMIT/catalog.json"
+          sha=$(sha256sum "$dir/$COMMIT/catalog.json" | cut -d' ' -f1)
+          schema=$(jq -r '.schema_version // 1' "$dir/$COMMIT/catalog.json")
+          jq -n --arg commit "$COMMIT" --arg sha256 "$sha" --argjson schema "$schema" --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{commit: $commit, sha256: $sha256, schema: $schema, built_at: $built_at}' > "$dir/latest.json"
+          git -C "$dir" add "$COMMIT/catalog.json" latest.json
+          git -C "$dir" commit -qm "catalogue $COMMIT"
+          git -C "$dir" push origin HEAD:refs/heads/publication
+          echo "Publié : publication/$COMMIT/catalog.json (sha256 $sha)"
