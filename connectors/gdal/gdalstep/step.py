@@ -98,6 +98,11 @@ def _step_url():
     return url.rstrip("/"), token
 
 
+# Appels à poad (résultat, fichiers) : à l'engine en direct, jamais par la sortie (HTTP_PROXY posé pour le reste de
+# l'étape) : le jeton de l'étape ne passe pas par le proxy
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _send(method, path, body, content_type, length=None):
     base, token = _step_url()
     headers = {"Authorization": "Bearer " + token, "Content-Type": content_type}
@@ -109,7 +114,7 @@ def _send(method, path, body, content_type, length=None):
             body.seek(0)
         request = urllib.request.Request(base + path, data=body, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with _DIRECT.open(request, timeout=120) as response:
                 response.read()
                 return
         except urllib.error.HTTPError as error:
