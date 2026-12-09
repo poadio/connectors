@@ -36,6 +36,7 @@ class XmlPull:
         self.prefixes = {}  # uri -> préfixe (le premier déclaré ; "" pour l'espace par défaut)
         self.root = None  # nom du premier élément
         self.depth = 0
+        self._run = 0  # caractères du texte en cours (depuis la dernière balise)
         self._events = []
         p = expat.ParserCreate(namespace_separator=SEP)
         p.buffer_text = True
@@ -72,13 +73,20 @@ class XmlPull:
             raise Failure("%s refusé : plus de %d niveaux d'imbrication." % (self.label, MAX_DEPTH))
         if self.root is None:
             self.root = name
+        self._run = 0
         self._events.append(("start", name, attrs))
 
     def _end(self, name):
         self.depth -= 1
+        self._run = 0
         self._events.append(("end", name))
 
     def _text(self, data):
+        # Un texte d'un seul tenant plus gros qu'une ligne n'est jamais lisible : refusé avant d'être gardé
+        # (sinon un lecteur qui l'accumule, cellule, nom de dossier…, tiendrait tout en mémoire)
+        self._run += len(data)
+        if self._run > MAX_RECORD_CHARS:
+            raise Failure("%s refusé : un texte de plus de %d Mio d'un seul tenant." % (self.label, MAX_RECORD_CHARS >> 20))
         self._events.append(("text", data))
 
     def qualified(self, name):
