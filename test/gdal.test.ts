@@ -198,6 +198,26 @@ print(json.dumps(out))`);
   });
 });
 
+describe.skipIf(!PYTHON)("gdal : rappel de l'étape", () => {
+  test("résultat envoyé à l'engine en direct, jamais par le proxy de la sortie (jeton de l'étape)", async () => {
+    const seen: string[] = [];
+    const proxy = Bun.serve({ port: 0, fetch: (r) => (seen.push("proxy " + r.url), new Response("")) });
+    const engine = Bun.serve({ port: 0, fetch: (r) => (seen.push("engine " + new URL(r.url).pathname + " " + r.headers.get("authorization")), new Response("{}")) });
+    try {
+      await py(`step.send_output({"ok": True})\nprint("1")`, {
+        POAD_STEP_URL: `http://127.0.0.1:${engine.port}/step`,
+        POAD_STEP_TOKEN: "jeton-etape",
+        HTTP_PROXY: `http://127.0.0.1:${proxy.port}`,
+        http_proxy: `http://127.0.0.1:${proxy.port}`,
+      });
+      expect(seen).toEqual(["engine /step/result Bearer jeton-etape"]);
+    } finally {
+      proxy.stop(true);
+      engine.stop(true);
+    }
+  });
+});
+
 // --- Erreurs lisibles (gdal 1.2.1) : messages bruts réels de GDAL 3.13.3 (image de la fiche) en entrée -------------
 
 /** errors.explain sur des messages bruts, avec des alias (chemin interne → nom connu) ; rend [[code, message], …] */
