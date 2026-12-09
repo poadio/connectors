@@ -53,7 +53,6 @@ import json
 import math
 import os
 import re
-import select
 import socket
 import ssl
 import struct
@@ -770,6 +769,27 @@ class Pg:
         del self.buffer[:size]
         return data
 
+    def _poll(self):
+        """Ajoute au tampon ce qui est déjà arrivé, sans attendre."""
+        self.sock.setblocking(False)
+        try:
+            while True:
+                try:
+                    chunk = self.sock.recv(65536)
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError, InterruptedError):
+                    return
+                if not chunk:
+                    raise Failure("La base du projet a fermé la connexion.")
+                self.buffer += chunk
+        finally:
+            self.sock.setblocking(True)
+
+    def _has_message(self):
+        """Le tampon contient-il un message entier ?"""
+        if len(self.buffer) < 5:
+            return False
+        return len(self.buffer) >= 1 + struct.unpack("!i", bytes(self.buffer[1:5]))[0]
+
     def message(self):
         kind, length = struct.unpack("!ci", self._recv(5))
         return kind, self._recv(length - 4)
@@ -867,8 +887,12 @@ class Pg:
         try:
             for chunk in chunks:
                 self.send(b"d", chunk)
-                # La base a-t-elle déjà répondu (erreur sur une ligne) ? Sans attendre.
-                if select.select([self.sock], [], [], 0)[0] or self.buffer:
+                # La base a-t-elle déjà répondu (erreur sur une ligne) ? Sans attendre : lecture non bloquante, et
+                # seuls les messages entiers sont lus. (select() sur une socket TLS peut dire « lisible » pour un
+                # enregistrement TLS sans donnée, ticket de session ou KeyUpdate de TLS 1.3 : un recv() bloquant
+                # attendrait alors une réponse que la base n'enverra qu'après la fin du COPY.)
+                self._poll()
+                while self._has_message():
                     kind, body = self.message()
                     if kind == b"E":
                         error = PgError(self._fields(body))

@@ -154,19 +154,39 @@ class Rows:
 
 
 class Merges:
-    """Zones fusionnées : la valeur de la cellule en haut à gauche, répétée dans la zone (hors ligne d'en-tête)."""
+    """Zones fusionnées : la valeur de la cellule en haut à gauche, répétée dans la zone (hors ligne d'en-tête).
+
+    Les zones sont balayées par ligne (triées par première ligne, actives tant que la ligne courante est dans la
+    zone) : la mémoire suit le nombre de zones, jamais leur hauteur. Colonnes bornées à MAX_COLUMNS."""
 
     def __init__(self, ranges):
         # (première ligne, dernière ligne, première colonne, dernière colonne), index à partir de 1 / 0
-        self.ranges = [r for r in ranges if r[1] > r[0] or r[3] > r[2]]
+        clean = []
+        for top, bottom, left, right in ranges:
+            left, right = max(0, left), min(right, MAX_COLUMNS - 1)
+            if left > right or top < 1:
+                continue
+            if bottom > top or right > left:
+                clean.append((top, bottom, left, right))
+        self.ranges = sorted(clean)
         self.values = {}
-        self.by_row = {}
-        for r in self.ranges:
-            for row in range(r[0], min(r[1], r[0] + 100000) + 1):
-                self.by_row.setdefault(row, []).append(r)
+        self._next = 0  # prochaine zone (par première ligne) pas encore active
+        self._active = []
+        self._last = 0
+
+    def _at(self, row_number):
+        if row_number < self._last:
+            # Ligne qui recule (classeur hors norme) : on reprend le balayage depuis le début
+            self._next, self._active = 0, []
+        self._last = row_number
+        while self._next < len(self.ranges) and self.ranges[self._next][0] <= row_number:
+            self._active.append(self.ranges[self._next])
+            self._next += 1
+        self._active = [r for r in self._active if r[1] >= row_number]
+        return self._active
 
     def apply(self, row_number, cells, header_row):
-        found = self.by_row.get(row_number)
+        found = self._at(row_number)
         if not found:
             return cells
         for r in found:
@@ -188,7 +208,8 @@ class Merges:
 
 
 def column_index(ref):
-    """« AB12 » → 27 (index à partir de 0 de la colonne)."""
+    """« AB12 » → 27 (index à partir de 0 de la colonne) ; -1 sans lettre (« 123 »). Borné à MAX_COLUMNS - 1 :
+    « ZZZZZZ2 » ne fait pas un index de plusieurs centaines de millions."""
     index = 0
     for char in ref:
         if "A" <= char <= "Z":
@@ -197,6 +218,8 @@ def column_index(ref):
             index = index * 26 + (ord(char) - 96)
         else:
             break
+        if index > MAX_COLUMNS:
+            index = MAX_COLUMNS
     return index - 1
 
 

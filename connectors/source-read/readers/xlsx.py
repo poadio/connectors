@@ -228,7 +228,8 @@ def _shared_strings(archive, rels):
     return strings
 
 
-_MERGE_RE = re.compile(rb'<(?:\w+:)?mergeCell\s+ref="([A-Za-z]+)(\d+)(?::([A-Za-z]+)(\d+))?"')
+# Lignes sur 7 chiffres au plus (Excel : 1 048 576) : un nombre démesuré n'est pas converti
+_MERGE_RE = re.compile(rb'<(?:\w+:)?mergeCell\s+ref="([A-Za-z]{1,8})(\d{1,7})(?::([A-Za-z]{1,8})(\d{1,7}))?"')
 
 
 def _merges(archive, path):
@@ -308,7 +309,9 @@ def _sheet_rows(archive, path, styles, strings, date1904, ctx):
                     col = -1
                 elif name == "c" and cells is not None:
                     ref = attrs.get("r")
-                    col = sheets.column_index(ref) if ref else col + 1
+                    at = sheets.column_index(ref) if ref else -1
+                    # Sans référence, ou une référence sans lettre (« 123 ») : la cellule suit la précédente
+                    col = at if at >= 0 else col + 1
                     if col >= sheets.MAX_COLUMNS:
                         col = sheets.MAX_COLUMNS - 1
                     cell = {"t": attrs.get("t", "n"), "s": attrs.get("s"), "v": [], "is": [], "f": False}
