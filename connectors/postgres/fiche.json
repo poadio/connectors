@@ -1,6 +1,6 @@
 {
   "id": "postgres",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "PostgreSQL",
   "description": "Exécute une requête SQL sur une base PostgreSQL et rend les lignes en JSON.",
   "category": "database",
