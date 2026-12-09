@@ -235,6 +235,7 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 - En mode `rows`, la requête est enveloppée dans une CTE et agrégée par `json_agg` : une seule instruction, qui rend des lignes (`SELECT`, `VALUES`, ou `INSERT` / `UPDATE` / `DELETE … RETURNING`). Pas de `WITH … INSERT/UPDATE/DELETE` imbriqué, pas de commentaire après le point-virgule final.
 - Le résultat tient en mémoire : `max_rows` (1000 par défaut) le borne, `truncated` signale la coupe. Les valeurs suivent `json_agg` : un `bigint` ou un `numeric` au-delà de 2^53 perd en précision côté lecteur JSON, les dates sont des chaînes.
 - Le mode `execute` lance le SQL tel quel dans une transaction et ne rend aucune ligne.
+- Le SQL ne passe jamais par l'interpréteur de psql (postgres 1.0.1) : lu dans l'environnement par `\getenv`, il est envoyé au serveur comme une valeur par `\gexec`. Une méta-commande (`\!`, `\o |…`, `\g |…`, `\copy … program`) n'est donc jamais exécutée dans le conteneur : le serveur répond par une erreur de syntaxe. Le tout part en une seule requête, donc en une seule transaction, dans les deux modes.
 
 **http-request** : `public_only` (1.1.0) refuse une adresse interne avant toute requête et à chaque redirection (mêmes règles que source-read et meta), et se connecte à l'adresse vérifiée (`--resolve`) ; l'en-tête du credential ne suit pas une redirection vers un autre hôte. poad le pose pour l'étape « télécharger » d'une source avec credential.
 
