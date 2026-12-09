@@ -99,13 +99,13 @@ describe.skipIf(!PYTHON)("gdal : garde des adresses", () => {
     expect(r.i.every(Boolean)).toBe(true);
     expect(r.p.some(Boolean)).toBe(false);
   });
-  test("noms : engine, localhost, .svc, hôte de POAD_STEP_URL, projets poad hébergés", async () => {
+  test("noms : engine, localhost, .svc, hôte de POAD_STEP_URL, projets poad hébergés (poad.io, poad.app, poad.dev)", async () => {
     const r = await py(
-      `out = []\nfor h in ["engine", "localhost", "x.svc.cluster.local", "gw.poad.test", "abc.poad.io", "abc.app.poad.io", "poad.io", "carto.smmar.fr"]:\n    try:\n        guard.resolve_public(h, 443)\n        out.append("ok")\n    except step.Failure as e:\n        out.append(str(e)[:20])\nprint(json.dumps(out))`,
+      `out = []\nfor h in ["engine", "localhost", "x.svc.cluster.local", "gw.poad.test", "abc.poad.io", "abc.app.poad.io", "poad.io", "abc.poad.app", "cerema---abc.poad.app", "abc--recette.poad.dev", "db.poad.dev", "carto.smmar.fr", "poad.application.fr"]:\n    try:\n        guard.resolve_public(h, 443)\n        out.append("ok")\n    except step.Failure as e:\n        out.append(str(e)[:20])\nprint(json.dumps(out))`,
       { POAD_STEP_URL: "http://gw.poad.test:8000/flows/v1/steps/s" },
     );
     expect(r.slice(0, 4).every((m: string) => m.startsWith("Adresse interne"))).toBe(true);
-    expect(r.slice(4, 7).every((m: string) => m.startsWith("Adresse refusée"))).toBe(true);
+    expect(r.slice(4, 11).every((m: string) => m.startsWith("Adresse refusée"))).toBe(true);
   });
   test("un nom qui résout vers une adresse interne est refusé (pas de rebinding : l'adresse vérifiée est rendue)", async () => {
     const r = await py(`

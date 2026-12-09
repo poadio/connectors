@@ -33,9 +33,10 @@ MAX_REDIRECTS = 5
 READ_TIMEOUT = 120  # secondes sans recevoir un octet : abandon
 CHUNK = 1 << 20
 INTERNAL_NAMES = ("localhost", "host.docker.internal", "gateway.docker.internal", "kubernetes", "kubernetes.default", "metadata.google.internal", "metadata")
-# Projets poad hébergés (<id>.poad.io, <id>.app.poad.io, db.poad.io…) : une étape ne lit pas un autre projet par
-# son adresse publique ; elle passe par l'API du projet (http-request et un credential).
-POAD_DOMAINS = ("poad.io",)
+# Projets poad hébergés (<id>.poad.io, <id>.poad.dev, db.poad.dev, leurs applications <id>.poad.app, l'ancien
+# <id>.app.poad.io…) : une étape ne lit pas un autre projet par son adresse publique ; elle passe par l'API du projet
+# (http-request et un credential).
+POAD_DOMAINS = ("poad.io", "poad.app", "poad.dev")
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 NAT64_ANY = ipaddress.ip_network("64:ff9b::/32")
 
