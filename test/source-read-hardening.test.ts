@@ -143,3 +143,43 @@ print(json.dumps(sum(1 for _ in xmlpull.records(pull, [xmlpull.Path("i")]))))`);
     expect(r).toBe(50000);
   }, 30000);
 });
+
+// ICS : une règle piégée ne casse pas la lecture et ne fait pas exploser la mémoire (audit P2)
+const ICS = `
+from readers import ics
+class Problems:
+    def __init__(self): self.items = []
+    def add(self, *a): self.items.append([str(x) for x in a])
+class Src:
+    def __init__(self, path): self.path = path
+    def text(self, encoding, newline=""): return open(self.path, encoding=encoding, newline=newline)
+def run(body):
+    fd, p = tempfile.mkstemp(suffix=".ics"); os.write(fd, body.encode()); os.close(fd)
+    ctx = base.Context(Problems(), sample=True)
+    rows = [r for _n, r in ics.read(Src(p), ics.parse_options({"expand": {"until": "2027-01-03"}}), ctx)]
+    return [len(rows), [x[3] for x in ctx.problems.items]]
+def ev(rule, extra=""):
+    return "BEGIN:VCALENDAR\\r\\n" + extra + "BEGIN:VEVENT\\r\\nUID:a\\r\\nDTSTART:20270101T090000\\r\\nSUMMARY:x\\r\\nRRULE:" + rule + "\\r\\nEND:VEVENT\\r\\nEND:VCALENDAR\\r\\n"
+`;
+
+describe.skipIf(!PYTHON)("source-read : ICS piégé", () => {
+  test("BYHOUR × BYMINUTE × BYSECOND : valeurs répétées dédoublonnées, produit démesuré non développé", async () => {
+    const r = await py(ICS + `
+dup = ",".join(["1"] * 400)
+all_ = lambda n: ",".join(str(i) for i in range(n))
+print(json.dumps([run(ev("FREQ=DAILY;BYHOUR=%s;BYMINUTE=%s;BYSECOND=%s" % (dup, dup, dup))), run(ev("FREQ=DAILY;BYHOUR=%s;BYMINUTE=%s;BYSECOND=%s" % (all_(24), all_(60), all_(60))))]))`);
+    expect(r[0][0]).toBe(3);
+    expect(r[1][0]).toBe(1);
+    expect(r[1][1][0]).toContain("au-delà de 1440");
+  }, 30000);
+  test("INTERVAL démesuré : règle illisible, événement gardé une fois (pas d'OverflowError)", async () => {
+    const r = await py(ICS + `print(json.dumps([run(ev("FREQ=WEEKLY;INTERVAL=" + "9" * 20)), run(ev("FREQ=HOURLY;INTERVAL=" + "9" * 20))]))`);
+    for (const x of r) expect(x).toEqual([1, ["règle illisible : événement gardé une fois"]]);
+  });
+  test("VTIMEZONE avec une date impossible (mois 13) : partie ignorée, le reste lu", async () => {
+    const r = await py(ICS + `
+tz = "BEGIN:VTIMEZONE\\r\\nTZID:X\\r\\nBEGIN:STANDARD\\r\\nDTSTART:20261399T990000\\r\\nTZOFFSETTO:+0100\\r\\nTZOFFSETFROM:+0100\\r\\nRDATE:20261340T000000\\r\\nEND:STANDARD\\r\\nEND:VTIMEZONE\\r\\n"
+print(json.dumps(run(ev("FREQ=DAILY", tz))))`);
+    expect(r[0]).toBe(3);
+  });
+});
