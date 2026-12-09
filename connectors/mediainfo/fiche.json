@@ -1,6 +1,6 @@
 {
   "id": "mediainfo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "name": "Informations sur un média",
   "description": "Lit la durée, le codec et les dimensions d'un fichier audio ou vidéo. Provisoire : mediainfo est installé au démarrage (apk) faute d'image dédiée épinglée.",
   "category": "video",

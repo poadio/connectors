@@ -288,6 +288,8 @@ Image officielle `ghcr.io/osgeo/gdal:ubuntu-small-3.13.3`, épinglée par son di
 
 Aucune image publique épinglée et crédible ne contient `mediainfo` en ligne de commande. La fiche part donc de `alpine:3.20.3` et installe l'outil au démarrage (`apk add --no-cache mediainfo`). Conséquences : l'étape a besoin du réseau, tourne en root, démarre plus lentement, et la version de mediainfo n'est pas épinglée (celle du dépôt Alpine 3.20). À remplacer par une image dédiée, construite et épinglée, dès qu'elle existe.
 
+Réseau (0.1.1) : toute lecture passe par la sortie gardée de l'engine (`HTTP_PROXY` / `HTTPS_PROXY`, aussi passés en minuscules à mediainfo et wget) ; sans elle, l'étape échoue avant de lire quoi que ce soit. Le téléchargement de repli est borné : 1 Gio (lu par `head -c`, jamais plus sur le disque), 30 s sans octet, 5 min en tout.
+
 ## Ajouter un connecteur
 
 1. Créer `connectors/<id>/fiche.json`. L'`id` est le nom du dossier.

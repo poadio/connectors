@@ -22,6 +22,21 @@ case "$url" in
   *) poad_fail "L'adresse doit commencer par http:// ou https://." ;;
 esac
 
+# Toute lecture sort par le service de sortie de l'engine (poad-egress : adresses internes refusées, à chaque
+# redirection) que poad donne à l'étape par HTTP_PROXY / HTTPS_PROXY. Sans lui, rien n'est lu (jamais en direct).
+proxy=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}
+if [ -z "$proxy" ]; then
+  poad_fail "Pas de sortie gardée pour lire une adresse (HTTP_PROXY / HTTPS_PROXY absents) : cet engine ne la donne pas à l'étape."
+fi
+# libcurl (mediainfo) et wget lisent les noms en minuscules
+http_proxy=${http_proxy:-${HTTP_PROXY:-$proxy}}
+https_proxy=${https_proxy:-${HTTPS_PROXY:-$proxy}}
+export http_proxy https_proxy
+
+# Téléchargement complet (repli) : 1 Gio au plus, 30 s sans octet ou 5 min en tout
+MAX_BYTES=$((1024 * 1024 * 1024))
+MAX_SECONDS=300
+
 if ! command -v mediainfo >/dev/null 2>&1; then
   echo "installation de mediainfo (apk)"
   if ! apk add --no-cache mediainfo >"$tmp/apk.log" 2>&1; then
@@ -41,8 +56,18 @@ container=$(probe "$target" 'General;%Format%\n')
 # 2) À défaut (serveur sans requêtes partielles...), téléchargement complet.
 if [ -z "$container" ]; then
   echo "lecture directe impossible, téléchargement du fichier"
-  if ! wget -q -O "$tmp/input" -- "$url" 2>"$tmp/err"; then
-    poad_fail "Téléchargement impossible : $(head -n 1 "$tmp/err")"
+  limit=""
+  command -v timeout >/dev/null 2>&1 && limit="timeout $MAX_SECONDS"
+  # Lu par head -c (limite + 1 octet) : le téléchargement s'arrête là, jamais plus sur le disque
+  # (set -e : le code de wget est noté avant de sortir du groupe)
+  { rc=0; $limit wget -q -T 30 -O - -- "$url" 2>"$tmp/err" || rc=$?; echo "$rc" >"$tmp/rc"; } | head -c $((MAX_BYTES + 1)) >"$tmp/input"
+  if [ "$(wc -c <"$tmp/input")" -gt "$MAX_BYTES" ]; then
+    poad_fail "Fichier trop gros : plus de $((MAX_BYTES >> 20)) Mio."
+  fi
+  if [ "$(cat "$tmp/rc")" != 0 ]; then
+    reason=$(head -n 1 "$tmp/err")
+    [ "$(cat "$tmp/rc")" = 124 ] && reason="plus de $MAX_SECONDS s"
+    poad_fail "Téléchargement impossible : ${reason:-erreur de wget}"
   fi
   target="$tmp/input"
   container=$(probe "$target" 'General;%Format%\n')
