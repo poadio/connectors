@@ -1,6 +1,6 @@
 {
   "id": "http-request",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "name": "Requête HTTP",
   "description": "Appelle une adresse HTTP ou HTTPS et rend le code, les en-têtes et le corps de la réponse.",
   "category": "internet",
@@ -86,7 +86,7 @@
     { "key": "headers", "type": "object", "description": "En-têtes de la réponse, noms en minuscules." },
     { "key": "body", "type": "string", "description": "Corps de la réponse en texte, tronqué à 256 Kio. null si le corps est binaire ou déposé en fichier." },
     { "key": "body_json", "type": "object", "description": "Corps décodé, présent seulement si la réponse est du JSON valide et n'a pas été tronquée." },
-    { "key": "body_size", "type": "number", "description": "Taille du corps reçu, en octets." },
+    { "key": "body_size", "type": "number", "description": "Taille du corps reçu, en octets. Sans save_as, un corps de plus de 256 Kio n'est pas téléchargé au-delà : la taille est alors celle annoncée par Content-Length, ou 262145 sans elle." },
     { "key": "body_truncated", "type": "boolean", "description": "Vrai si le corps dépassait 256 Kio." },
     { "key": "body_binary", "type": "boolean", "description": "Présent et vrai si le corps est binaire et n'a pas été rendu." },
     { "key": "file", "type": "string", "description": "Nom du fichier déposé, si « Enregistrer la réponse sous » est renseigné." }

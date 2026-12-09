@@ -36,6 +36,13 @@ add_header() {
   case "$1" in
     "" | *[!A-Za-z0-9_.-]*) poad_fail "Nom d'en-tête invalide : « $1 »." ;;
   esac
+  # En-têtes réservés : ceux de poad (jeton de sortie, utilisateur…), du transport et du proxy. Les laisser
+  # passer permettrait de doubler le jeton de l'étape, de se faire passer pour un autre utilisateur auprès de
+  # la sortie, ou de dérouter la requête (Host).
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    x-poad-* | host | proxy-* | connection | content-length | transfer-encoding | te | upgrade | keep-alive | trailer | forwarded | x-forwarded-*)
+      poad_fail "En-tête réservé, non modifiable : « $1 »." ;;
+  esac
   if has_line_break "$2"; then
     poad_fail "La valeur de l'en-tête « $1 » contient un saut de ligne."
   fi
@@ -71,6 +78,18 @@ else
 fi
 if has_line_break "$url"; then
   poad_fail "L'adresse contient un saut de ligne."
+fi
+if [ -n "${HTTP_CONNECTION:-}" ]; then
+  # Le chemin reste sous la connexion : aucun segment « . » ou « .. » (même écrit %2e), ni « \\ ». Sinon il
+  # sortirait de /v1/connections/<nom> vers une autre connexion ou une autre route de la sortie ; curl envoie
+  # en plus le chemin tel quel (path-as-is plus bas), la sortie juge donc le chemin écrit.
+  if printf '%s' "${url%%[?#]*}" | awk '
+    { p = tolower($0); gsub(/%2e/, ".", p); gsub(/%2f/, "/", p); gsub(/%5c/, "\\", p)
+      if (index(p, "\\") > 0) bad = 1
+      n = split(p, seg, "/"); for (k = 1; k <= n; k++) if (seg[k] == "." || seg[k] == "..") bad = 1 }
+    END { exit bad ? 0 : 1 }'; then
+    poad_fail "Avec une connexion, le chemin ne peut contenir ni segment « . » ou « .. », ni « \\ »."
+  fi
 fi
 case "$method" in
   GET | POST | PUT | PATCH | DELETE) ;;
@@ -108,6 +127,7 @@ target=$url
 {
   printf 'url = "%s"\n' "$(cfg_quote "$target")"
   printf 'globoff\n'
+  printf 'path-as-is\n'
   printf 'proto = "=http,https"\n'
   printf 'proto-redir = "=http,https"\n'
   printf 'connect-timeout = 15\n'
@@ -230,7 +250,21 @@ fi
 echo "$method ${connection:+[$connection] }$(printf '%s' "$url" | sed -e 's/[?].*$//')"
 : >"$tmp/body"
 curl_rc=0
-curl -q -K "$cfg" -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}' >"$tmp/status" 2>"$tmp/err" || curl_rc=$?
+if [ -n "$save_as" ]; then
+  # Le corps part en fichier : il est gardé entier.
+  curl -q -K "$cfg" -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}' >"$tmp/status" 2>"$tmp/err" || curl_rc=$?
+else
+  # Corps rendu dans le résultat : on ne garde (et ne télécharge) que BODY_LIMIT + 1 octets, le dernier pour
+  # savoir qu'il y avait plus. Au-delà, head se ferme, curl s'arrête sur une erreur d'écriture (23).
+  printf 'write-out = "%%output{%s}%%{http_code}"\n' "$(cfg_quote "$tmp/status")" >>"$cfg"
+  : >"$tmp/status"
+  { curl -q -K "$cfg" -D "$tmp/headers" -o - 2>"$tmp/err" || echo "$?" >"$tmp/curl_rc"; } | head -c "$((BODY_LIMIT + 1))" >"$tmp/body"
+  [ ! -s "$tmp/curl_rc" ] || curl_rc=$(cat "$tmp/curl_rc")
+  if [ "$curl_rc" -eq 23 ] && [ "$(wc -c <"$tmp/body" | tr -d ' ')" -gt "$BODY_LIMIT" ]; then
+    curl_rc=0
+    echo "corps de plus de $BODY_LIMIT octets : la suite n'est pas téléchargée"
+  fi
+fi
 if [ "$curl_rc" -ne 0 ]; then
   poad_fail "Requête impossible : $(head -n 1 "$tmp/err" | sed -e 's/^curl: ([0-9]*) //')"
 fi
@@ -281,6 +315,19 @@ content_type=$(tr -cd '\11\12\40-\176' <"$tmp/headers" | awk '
   END { print v }
 ')
 
+# Corps coupé au téléchargement : la taille rendue est celle annoncée par la réponse, si elle l'annonce.
+reported_size=$size
+if [ -z "$save_as" ] && [ "$size" -gt "$BODY_LIMIT" ]; then
+  announced=$(tr -cd '\11\12\40-\176' <"$tmp/headers" | awk '
+    /^HTTP\// { v = "" }
+    tolower($0) ~ /^content-length:/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    END { print v }')
+  case "$announced" in
+    "" | *[!0-9]*) ;;
+    *) [ "${#announced}" -gt 15 ] || [ "$announced" -le "$size" ] || reported_size=$announced ;;
+  esac
+fi
+
 # --- Échec sur code d'erreur ------------------------------------------------
 
 if [ "$status" -ge 400 ] && [ "${HTTP_FAIL_ON_ERROR:-true}" != "false" ]; then
@@ -297,7 +344,7 @@ out="$tmp/out.json"
 {
   printf '{"status":%s,"headers":' "$status"
   cat "$tmp/headers.json"
-  printf ',"body_size":%s' "$size"
+  printf ',"body_size":%s' "$reported_size"
 } >"$out"
 
 if [ -n "$save_as" ]; then
