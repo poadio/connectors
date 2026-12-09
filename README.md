@@ -224,7 +224,7 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 
 **http-request**
 
-- `body` est le corps en texte, tronqué à 256 Kio (`body_truncated`). Un corps qui contient des octets nuls est tenu pour binaire et n'est pas rendu (`body_binary`) ; `save_as` le dépose en fichier, entier.
+- `body` est le corps en texte, tronqué à 256 Kio (`body_truncated`) ; sans `save_as`, la suite n'est même pas téléchargée (1.2.1) et `body_size` est la taille annoncée par `Content-Length` (262145 sans elle). Un corps qui contient des octets nuls est tenu pour binaire et n'est pas rendu (`body_binary`) ; `save_as` le dépose en fichier, entier.
 - `body_json` n'est présent que si la réponse se déclare JSON, n'a pas été tronquée et est réellement du JSON en UTF-8 valide.
 - Les en-têtes de réponse sont rendus en minuscules, sans les octets non ASCII ; un en-tête répété est réuni par une virgule.
 - Un code ≥ 400 fait échouer l'étape, sauf `fail_on_error: false`.
@@ -237,7 +237,7 @@ Le `wget` de busybox ne sait faire que GET et POST : `poad_file` (PUT) demande u
 - Le mode `execute` lance le SQL tel quel dans une transaction et ne rend aucune ligne.
 - Le SQL ne passe jamais par l'interpréteur de psql (postgres 1.0.1) : lu dans l'environnement par `\getenv`, il est envoyé au serveur comme une valeur par `\gexec`. Une méta-commande (`\!`, `\o |…`, `\g |…`, `\copy … program`) n'est donc jamais exécutée dans le conteneur : le serveur répond par une erreur de syntaxe. Le tout part en une seule requête, donc en une seule transaction, dans les deux modes.
 
-**http-request** : `public_only` (1.1.0) refuse une adresse interne avant toute requête et à chaque redirection (mêmes règles que source-read et meta), et se connecte à l'adresse vérifiée (`--resolve`) ; l'en-tête du credential ne suit pas une redirection vers un autre hôte. poad le pose pour l'étape « télécharger » d'une source avec credential.
+**http-request** : avec une connexion (`connection`), le chemin ne peut contenir aucun segment `.` ou `..` (même écrit `%2e`, ou entre `%2f`) ni `\`, et curl l'envoie tel quel (`path-as-is`) : il ne peut sortir de `/v1/connections/<nom>` vers une autre connexion ou une autre route de la sortie (1.2.1). Les en-têtes réservés sont refusés dans `headers` comme dans l'en-tête de l'identifiant : `X-Poad-*` (jeton de sortie, utilisateur…), `Host`, `Proxy-*`, `Connection`, `Content-Length`, `Transfer-Encoding`, `TE`, `Upgrade`, `Keep-Alive`, `Trailer`, `Forwarded`, `X-Forwarded-*`. `public_only` (1.1.0) refuse une adresse interne avant toute requête et à chaque redirection (mêmes règles que source-read et meta), et se connecte à l'adresse vérifiée (`--resolve`) ; l'en-tête du credential ne suit pas une redirection vers un autre hôte. poad le pose pour l'étape « télécharger » d'une source avec credential.
 
 **source-read**
 
