@@ -32,6 +32,8 @@ OPTIONS = ("expand",)
 EXPAND_KEYS = ("until", "from", "max")
 DEFAULT_MAX_OCCURRENCES = 5000
 MAX_BUFFERED = 100000  # événements répétés gardés jusqu'à la fin du fichier (mode expand)
+MAX_TIMES = 1440  # heures d'occurrence par jour (BYHOUR × BYMINUTE × BYSECOND) ; au-delà, règle non développée
+MAX_INTERVAL = 10000  # INTERVAL d'une règle ; au-delà, règle illisible
 UTC = datetime.timezone.utc
 WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
@@ -271,7 +273,7 @@ class VTimezone(datetime.tzinfo):
                     for occurrence in iter_rule(rule, start, limit, 2000):
                         if occurrence.year >= year - 1:
                             found.append((occurrence, offset))
-                except Unsupported:
+                except (Unsupported, ValueError, OverflowError):
                     pass
         found.sort(key=lambda x: x[0])
         self._cache[year] = found
@@ -429,14 +431,28 @@ def parse_rrule(text):
         return values
 
     out = {"freq": freq, "interval": max(1, int(rule.get("INTERVAL", "1") or 1))}
+    if out["interval"] > MAX_INTERVAL:
+        raise ValueError("INTERVAL")
     out["count"] = int(rule["COUNT"]) if rule.get("COUNT") else None
     out["until"] = rule.get("UNTIL")
     out["bymonth"] = ints("BYMONTH", 1, 12)
     out["bymonthday"] = ints("BYMONTHDAY", 1, 31)
     out["byyearday"] = ints("BYYEARDAY", 1, 366)
     out["bysetpos"] = ints("BYSETPOS", 1, 366)
-    for key in ("BYHOUR", "BYMINUTE", "BYSECOND"):
-        out[key.lower()] = [int(x) for x in rule[key].split(",")] if key in rule else None
+    # Valeurs dédoublonnées et dans leur plage (sinon règle illisible) : le produit des trois listes est borné
+    for key, high in (("BYHOUR", 23), ("BYMINUTE", 59), ("BYSECOND", 60)):
+        if key in rule:
+            values = sorted({int(x) for x in rule[key].split(",")})
+            if not values or values[0] < 0 or values[-1] > high:
+                raise ValueError(key)
+            out[key.lower()] = values
+        else:
+            out[key.lower()] = None
+    combos = 1
+    for key in ("byhour", "byminute", "bysecond"):
+        combos *= len(out[key] or [0])
+    if combos > MAX_TIMES:
+        raise Unsupported("BYHOUR × BYMINUTE × BYSECOND au-delà de %d heures par jour" % MAX_TIMES)
     byday = None
     if "BYDAY" in rule:
         byday = []
@@ -841,8 +857,11 @@ def read(src, options, ctx):
                 offset = parse_offset(part.get("TZOFFSETTO", ""))
                 if start and offset is not None:
                     moment = _DATETIME_RE.fullmatch(start.strip())
-                    if moment:
-                        local = datetime.datetime(int(moment[1]), int(moment[2]), int(moment[3]), int(moment[4]), int(moment[5]), min(59, int(moment[6])))
+                    try:
+                        local = datetime.datetime(int(moment[1]), int(moment[2]), int(moment[3]), int(moment[4]), int(moment[5]), min(59, int(moment[6]))) if moment else None
+                    except ValueError:
+                        local = None  # date impossible (mois 13…) : cette partie du fuseau est ignorée
+                    if local is not None:
                         rule = None
                         if part.get("RRULE"):
                             try:
@@ -854,7 +873,10 @@ def read(src, options, ctx):
                         for item in part.get("RDATE", "").split(","):
                             found = _DATETIME_RE.fullmatch(item.strip())
                             if found:
-                                rdates.append(datetime.datetime(int(found[1]), int(found[2]), int(found[3]), int(found[4]), int(found[5]), min(59, int(found[6]))))
+                                try:
+                                    rdates.append(datetime.datetime(int(found[1]), int(found[2]), int(found[3]), int(found[4]), int(found[5]), min(59, int(found[6]))))
+                                except ValueError:
+                                    pass
                         tz_block["parts"].append((local, offset, rule, rdates))
                 tz_block["current"] = None
             elif component == "VTIMEZONE" and tz_block is not None:
@@ -939,7 +961,7 @@ def _expanded(buffered, expand, number, ctx):
             except Unsupported as error:
                 ctx.problems.add(master.number, "rrule", master.rule, "règle non développée (%s non pris en charge) : événement gardé une fois" % error)
                 occurrences = [start.local]
-            except ValueError:
+            except (ValueError, OverflowError):
                 ctx.problems.add(master.number, "rrule", master.rule, "règle illisible : événement gardé une fois")
                 occurrences = [start.local]
         else:
