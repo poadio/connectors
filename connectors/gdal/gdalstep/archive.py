@@ -58,10 +58,15 @@ def check_zip(path):
     return names
 
 
+def _unsafe(inner):
+    """Chemin d'entrée inutilisable pour /vsizip/ : vide, absolu, « . » / « .. », barre oblique inverse, contrôle."""
+    parts = inner.split("/")
+    return not inner or "\\" in inner or "\0" in inner or any(p in ("", ".", "..") for p in parts) or re.search(r"[\x00-\x1f]", inner)
+
+
 def _safe_inner(text):
     inner = text.strip().strip("/")
-    parts = inner.split("/")
-    if not inner or "\\" in inner or "\0" in inner or any(p in ("", ".", "..") for p in parts) or re.search(r"[\x00-\x1f]", inner):
+    if _unsafe(inner):
         raise Failure("Le paramètre « inner_path » : chemin refusé « %s » (chemin relatif dans l'archive, sans « .. »)." % short(text))
     return inner
 
@@ -73,6 +78,9 @@ def pick(names, inner, kind):
         if inner not in names and not any(n.startswith(inner + "/") for n in names):
             raise Failure("« %s » n'est pas dans l'archive. Contenu : %s." % (short(inner), listing(names)), "not_found")
         return inner
+    # Choix automatique : seules les entrées de chemin sûr (un nom « ../x.shp », « /x.csv » ou « a\\b.shp » de
+    # l'archive n'est jamais passé à /vsizip/)
+    names = [n for n in names if n == n.strip() and not n.startswith("/") and not _unsafe(n)]
     exts = RASTER_EXT if kind == "raster" else VECTOR_EXT
     found = [n for n in names if n.lower().endswith(exts) and not os.path.basename(n).startswith(("._", "."))]
     gdb = sorted({n.split(".gdb/")[0] + ".gdb" for n in names if ".gdb/" in n})

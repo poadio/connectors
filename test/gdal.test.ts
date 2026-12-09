@@ -153,6 +153,32 @@ print(json.dumps(out))`);
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("ZIP sans inner_path : une entrée de nom piégé (.., absolu, \\, contrôle) n'est jamais choisie (audit n°38)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gdal-zip-"));
+    try {
+      const r = await py(`
+import zipfile
+d = ${JSON.stringify(dir)}
+out = []
+for evil in ("../../etc/x.shp", "/abs/x.csv", "a\\\\..\\\\x.gpkg", "a/../b.geojson", "x\\x01.csv", "z/../../w.gdb/a"):
+    with zipfile.ZipFile(d + "/p.zip", "w") as z:
+        zi = zipfile.ZipInfo("tmp"); zi.filename = evil
+        z.writestr(zi, "x")
+    try:
+        out.append(archive.gdal_path(d + "/p.zip", "vector", None)[0].replace(d, ""))
+    except step.Failure as e:
+        out.append(str(e)[:40])
+with zipfile.ZipFile(d + "/q.zip", "w") as z:
+    zi = zipfile.ZipInfo("tmp"); zi.filename = "../evil.shp"; z.writestr(zi, "x")
+    z.writestr("bon/ok.shp", "x")
+out.append(archive.gdal_path(d + "/q.zip", "vector", None)[0].replace(d, ""))
+print(json.dumps(out))`);
+      for (const x of r.slice(0, 6)) expect(x).toMatch(/^Aucune couche lisible/);
+      expect(r[6]).toBe("/vsizip//q.zip/bon/ok.shp");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test("masquage : mot de passe, jeton, JWT, query string, valeur de PGPASSWORD", async () => {
     const r = await py(
       `print(json.dumps([step.mask(t) for t in ["password=abc host=db", "Authorization: Bearer abc.def", "https://x.org/a.zip?token=s3cr3t", "FATAL: auth failed motdepasse-du-role", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"]]))`,

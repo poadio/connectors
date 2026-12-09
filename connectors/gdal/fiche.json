@@ -1,6 +1,6 @@
 {
   "id": "gdal",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "name": "GDAL (données géographiques)",
   "description": "Convertit, reprojette et décrit des données géographiques avec GDAL : vecteur vers un fichier (GeoPackage, GeoJSON, Shapefile zippé, FlatGeobuf, CSV, KML) ou une table PostGIS du projet (couche nommée, plusieurs couches dans un même GeoPackage étape après étape), raster vers GeoTIFF ou COG, et description (couches, champs, SRS, emprise) rendue dans la sortie de l'étape.",
   "category": "geo",
