@@ -1,0 +1,43 @@
+# Configuration gitleaks (même base que poadio/infra).
+# Règles par défaut de gitleaks, plus les exceptions ci-dessous : chacune vise
+# une fixture publique ou factice connue, jamais un vrai secret. Toute nouvelle
+# exception doit être justifiée ici en une ligne.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixtures publiques ou factices connues"
+regexTarget = "match"
+regexes = [
+  # Clé d'exemple de la documentation AWS.
+  '''AKIAIOSFODNN7EXAMPLE''',
+  '''wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''',
+  # Secrets webhook factices des tests de masquage (redact).
+  '''whsec_(test|fake|dummy|example)[A-Za-z0-9_]*''',
+  # Chaîne de connexion locale par défaut.
+  '''postgres(ql)?://postgres:postgres@(localhost|127\.0\.0\.1|db)''',
+  # Clé WebSocket de la RFC 6455 (exemple normatif).
+  '''dGhlIHNhbXBsZSBub25jZQ==''',
+]
+
+[[allowlists]]
+description = "Fichiers de fixtures connus"
+paths = [
+  # La présente configuration cite les fixtures ci-dessus.
+  '''^\.gitleaks\.toml$''',
+]
+
+[[allowlists]]
+description = "Jetons de démo Supabase (iss supabase-demo, publics) dans les tests"
+regexTarget = "line"
+condition = "AND"
+paths = [
+  '''(^|/)(tests?|__tests__)/''',
+  '''\.test\.(ts|js|mjs)$''',
+  '''_test\.(go|exs)$''',
+]
+regexes = [
+  '''eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*''',
+  '''(?i)(secret|token|key|apikey)\s*[:=]''',
+]
