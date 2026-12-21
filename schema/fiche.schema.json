@@ -43,8 +43,8 @@
       "uniqueItems": true
     },
     "kind": {
-      "description": "« image » (défaut) : la fiche fixe l'image. « custom » : l'image est un paramètre saisi par l'utilisateur.",
-      "enum": ["image", "custom"]
+      "description": "« image » (défaut) : la fiche fixe l'image. « custom » : l'image est un paramètre saisi par l'utilisateur. « service » : l'étape s'exécute dans le service des flows de l'engine, sans conteneur (image null, pas de script ni de variable « env »).",
+      "enum": ["image", "custom", "service"]
     },
     "image": {
       "description": "Image Docker épinglée (tag de version précis ou digest sha256). null uniquement si kind vaut « custom ».",
@@ -123,13 +123,13 @@
   },
   "if": {
     "required": ["kind"],
-    "properties": { "kind": { "const": "custom" } }
+    "properties": { "kind": { "enum": ["custom", "service"] } }
   },
   "then": {
     "properties": {
       "image": {
         "const": null,
-        "x-message": "un connecteur « custom » n'a pas d'image dans sa fiche : \"image\" doit valoir null"
+        "x-message": "un connecteur « custom » ou « service » n'a pas d'image dans sa fiche : \"image\" doit valoir null"
       },
       "script": {
         "not": {},
@@ -160,7 +160,7 @@
       "image": {
         "type": "string",
         "minLength": 1,
-        "x-message": "image obligatoire : seul un connecteur de kind « custom » peut avoir \"image\": null"
+        "x-message": "image obligatoire : seul un connecteur de kind « custom » ou « service » peut avoir \"image\": null"
       },
       "parameters": {
         "items": { "required": ["env"] }

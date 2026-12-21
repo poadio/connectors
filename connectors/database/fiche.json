@@ -1,0 +1,58 @@
+{
+  "id": "database",
+  "version": "1.0.0",
+  "name": "Base de données",
+  "description": "Exécute une requête SQL sur une connexion de base nommée (PostgreSQL, MySQL, Oracle, SQL Server, SQLite du Stockage), dans le service des flows, sans conteneur. Paramètres liés, lecture seule sauf allow.write: true dans la connexion.",
+  "kind": "service",
+  "category": "database",
+  "tags": ["sql", "postgresql", "mysql", "oracle", "sql server", "sqlite", "base de données", "requête"],
+  "image": null,
+  "parameters": [
+    {
+      "key": "sql",
+      "label": "Requête SQL",
+      "type": "sql",
+      "required": true,
+      "help": "Une seule instruction. Les valeurs passent par « Paramètres liés » ($1, ? , :1 ou @p1 selon le moteur), jamais collées dans le SQL. INSERT, UPDATE, DELETE, MERGE : seulement si la connexion porte allow.write: true.",
+      "placeholder": "SELECT id, nom FROM clients WHERE pays = $1"
+    },
+    {
+      "key": "params",
+      "label": "Paramètres liés",
+      "type": "code",
+      "language": "json",
+      "help": "Une liste JSON, dans l'ordre des marques de la requête : [\"FR\", 10]. Formules admises ({{ steps.lire.output.id }}).",
+      "placeholder": "[]"
+    },
+    {
+      "key": "mode",
+      "label": "Mode",
+      "type": "choice",
+      "options": [
+        { "value": "rows", "label": "Lire des lignes" },
+        { "value": "execute", "label": "Exécuter" }
+      ],
+      "default": "rows",
+      "help": "« Exécuter » rend le nombre de lignes modifiées (rows_affected) au lieu des lignes."
+    },
+    {
+      "key": "max_rows",
+      "label": "Nombre maximal de lignes",
+      "type": "number",
+      "min": 1,
+      "max": 100000,
+      "default": 1000,
+      "help": "Au-delà, les lignes sont coupées et « truncated » vaut vrai ; une écriture coupée est annulée.",
+      "showIf": { "mode": "rows" }
+    }
+  ],
+  "connection": { "env": "POAD_DB_CONNECTION" },
+  "outputs": [
+    { "key": "rows", "type": "array", "description": "Lignes rendues, un objet par ligne (colonne → valeur)." },
+    { "key": "row_count", "type": "number", "description": "Nombre de lignes rendues." },
+    { "key": "rows_affected", "type": "number", "description": "Lignes modifiées par une écriture (mode Exécuter, ou INSERT … RETURNING)." },
+    { "key": "truncated", "type": "boolean", "description": "Vrai si la requête avait plus de lignes que le maximum demandé." }
+  ],
+  "resources": { "cpu": 0.1, "memory": "64Mi" },
+  "timeout": 600
+}

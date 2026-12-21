@@ -377,6 +377,12 @@ function checkFiche(
     }
   }
 
+  // Connecteur « service » (étape exécutée par le service des flows, sans conteneur) : par une connexion nommée.
+  if (fiche.kind === "service") {
+    if (!fiche.connection) fail("un connecteur « service » s'exécute par une connexion nommée : « connection » est obligatoire");
+    if (fiche.resources && (fiche.resources as JsonObject).gpu) fail("un connecteur « service » ne réserve pas de GPU");
+  }
+
   // Script : présent et syntaxiquement valide.
   if (typeof fiche.script === "string") {
     const path = join(dir, "connectors", folder, fiche.script);

@@ -22,7 +22,7 @@ describe("catalogue réel", () => {
   test("est valide", () => {
     const { errors, catalog } = validateCatalog(ROOT);
     expect(errors).toEqual([]);
-    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
+    expect(catalog.connectors.map((connector) => connector.dir)).toEqual(["custom-image", "database", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
     expect(catalog.credentials.map((credential) => credential.type)).toEqual(["api_key", "http_header", "mysql", "postgres", "s3", "sftp"]);
   });
 
@@ -32,10 +32,11 @@ describe("catalogue réel", () => {
     expect(sorted.map((category) => category.id)).toEqual(["trigger", "logic", "code", "internet", "database", "file", "video", "geo", "ai"]);
   });
 
-  test("seul custom-image n'a pas d'image", () => {
+  test("seuls custom-image et database (service) n'ont pas d'image", () => {
     const { catalog } = validateCatalog(ROOT);
     const withoutImage = catalog.connectors.filter((connector) => connector.fiche.image === null);
-    expect(withoutImage.map((connector) => connector.dir)).toEqual(["custom-image"]);
+    expect(withoutImage.map((connector) => connector.dir)).toEqual(["custom-image", "database"]);
+    expect(catalog.connectors.find((connector) => connector.dir === "database")?.fiche.kind).toBe("service");
   });
 
   test("l'index est déterministe et embarque les scripts", () => {
@@ -43,7 +44,7 @@ describe("catalogue réel", () => {
     const second = buildCatalog(ROOT);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
     expect(first.version).toBe(1);
-    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
+    expect(first.connectors.map((connector) => connector.id)).toEqual(["custom-image", "database", "gdal", "http-request", "mediainfo", "postgres", "source-read"]);
     const http = first.connectors.find((connector) => connector.id === "http-request");
     expect(String(http?.scriptContent)).toContain("poad_output_file");
     const read = first.connectors.find((connector) => connector.id === "source-read");
@@ -212,6 +213,22 @@ describe("fiches invalides", () => {
     expect(errorsFor((f) => (custom(f), (f.script = "run.sh"))).join("\n")).toMatch(/« custom » ne peut pas déclarer de script/);
     expect(errorsFor((f) => (custom(f), (f.parameters[0].env = "DEMO_IMAGE"))).join("\n")).toMatch(/pas de variable « env »/);
     expect(errorsFor((f) => (custom(f), (f.parameters = []))).join("\n")).toMatch(/doit avoir un paramètre « image »/);
+  });
+
+  test("service : sans image ni script ni env, par une connexion nommée", () => {
+    const service = (f: Fiche) => {
+      f.kind = "service";
+      f.image = null;
+      delete f.credential;
+      delete f.script;
+      delete f.command;
+      f.parameters = [{ key: "sql", label: "SQL", type: "sql", required: true }];
+      f.connection = { env: "POAD_DB_CONNECTION" };
+    };
+    expect(errorsFor(service)).toEqual([]);
+    expect(errorsFor((f) => (service(f), delete f.connection)).join("\n")).toMatch(/« connection » est obligatoire/);
+    expect(errorsFor((f) => (service(f), (f.parameters[0].env = "PG_SQL"))).join("\n")).toMatch(/pas de variable « env »/);
+    expect(errorsFor((f) => (service(f), (f.image = "postgres:17.2-alpine"))).join("\n")).toMatch(/"image" doit valoir null/);
   });
 });
 
